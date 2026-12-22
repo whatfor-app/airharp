@@ -7,15 +7,15 @@ no signup, camera never leaves your device.
 
 👉 **Play it now:** https://whatfor-app.github.io/airharp/ — iPhone, Android, desktop. One link, no install needed.
 
-**AirHarp build 2026-12-22.4**
+**AirHarp build 2026-12-22.5**
 
 ## How to play
 
 1. Tap **Start** and allow the camera (or tap **Preset harp — no camera**).
 2. **Pinch both hands** (thumb to index finger), **pull apart**, **let go** — the string stays.
 3. **Pluck** by sweeping a fingertip through a string; sweep across many for a glissando.
-4. **Stretch** a string: pinch it in the middle with one hand and pull — it bends like a rubber band, pitch rises, let go and it snaps back with a pluck.
-5. Pinch near a string's end to move/re-tune it; pinch-hold still on a string to remove it; hold an open palm still to damp all sound.
+4. **Stretch** a string: pinch it in the middle with one hand — it grabs instantly — and pull. It bends like a rubber band and the **live pitch rises as you stretch**; let go and it snaps back with a pluck at that pitch. Holding still never deletes it.
+5. Pinch near a string's end and drag to move/re-tune it; pinch-hold an **end** still (~1s) to remove that string (or use Undo/Clear); hold an open palm still to damp all sound.
 
 More, under **More**: scale (Major pent / Minor pent / Hirajoshi),
 instrument (Harp / Koto / Soft piano), theme (Video green / Sunset /
@@ -87,7 +87,7 @@ instead of a dead end.
 - Hand tracking needs decent light and both hands in frame; very fast
   movement, hands crossing, or hands at the frame edge can drop a pinch.
 - Two pinches must start close together in time to create a string
-  (that's how the app tells "create" apart from "grab/delete one
+  (that's how the app tells "create" apart from "grab/stretch one
   string"). If nothing happens, release and pinch both hands together.
 - Up to 12 strings at once; the oldest fades out when you add more.
 - Recording is capped at 60 seconds; on some browsers the clip is
