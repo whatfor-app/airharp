@@ -162,6 +162,7 @@ export class HarpString {
     this.presetIndex = Number.isFinite(presetIndex) ? presetIndex : null;
     this.pinned = false;
     this.grabbed = false;
+    this.stretch = null; // rubber-band deformation while held (.4)
     // Vibration state. `amplitude`/`pluckedAt`/`lastVelocity`/`pluckT`
     // describe the LATEST excitation (glow/cooldown code); `excitations`
     // holds up to MAX_EXCITATIONS for modal superposition.

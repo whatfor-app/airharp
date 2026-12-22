@@ -37,6 +37,8 @@
 //     reducedMotion: boolean,
 //     deleteProgress: {string?|point?|midpoint?, progress:0..1} | null,
 //     grab: {string, end:'a'|'b', noteName?} | null,        // re-tune feedback
+//     stretch: {string, point, t, ratio, tension, noteName?} | null,
+//             // rubber-band pull: string deforms through point
 //     grabCandidate: {string, end} | {point} | null,       // hover ring
 //     damp: 0..1,              // open-palm damp-all visual amount
 //   }
@@ -218,17 +220,33 @@ export function stageToPx(p, w, h, crop) {
  * applying perpendicular vibration displacement (stage units → px via
  * min(w,h), visuals §2.3). Returns point count.
  */
-export function sampleStringPoints(aPx, bPx, str, now, segments, minDim, out) {
+export function sampleStringPoints(aPx, bPx, str, now, segments, minDim, out, bend = null) {
   const dx = bPx.x - aPx.x, dy = bPx.y - aPx.y;
   const len = Math.hypot(dx, dy) || 1;
   const px = -dy / len, py = dx / len;
   const disp = str && typeof str.displacementAt === 'function'
     ? (t) => str.displacementAt(t, now) || 0 : () => 0;
+  // Rubber-band stretch: polyline bends through bend.pointPx at bend.t
+  // (two straight segments), vibration displacement rides on top.
+  const bendT = bend && Number.isFinite(bend.t) ? Math.min(0.98, Math.max(0.02, bend.t)) : null;
   for (let i = 0; i <= segments; i++) {
     const t = i / segments;
     const d = (i === 0 || i === segments) ? 0 : disp(t) * minDim;
-    out[i * 2] = aPx.x + dx * t + px * d;
-    out[i * 2 + 1] = aPx.y + dy * t + py * d;
+    let bx = aPx.x + dx * t;
+    let by = aPx.y + dy * t;
+    if (bendT !== null && bend.pointPx) {
+      if (t <= bendT) {
+        const k = bendT > 0 ? t / bendT : 0;
+        bx = aPx.x + (bend.pointPx.x - aPx.x) * k;
+        by = aPx.y + (bend.pointPx.y - aPx.y) * k;
+      } else {
+        const k = (t - bendT) / (1 - bendT);
+        bx = bend.pointPx.x + (bPx.x - bend.pointPx.x) * k;
+        by = bend.pointPx.y + (bPx.y - bend.pointPx.y) * k;
+      }
+    }
+    out[i * 2] = bx + px * d;
+    out[i * 2 + 1] = by + py * d;
   }
   return segments + 1;
 }
@@ -530,7 +548,11 @@ function prepareJob(job, str, a, b, env) {
   job.bPx = stageToPx(b, w, h, crop);
   job.lenPx = Math.hypot(job.bPx.x - job.aPx.x, job.bPx.y - job.aPx.y);
   const segments = segmentCount(job.lenPx, tier);
-  job.count = sampleStringPoints(job.aPx, job.bPx, env.preview ? null : str, now, segments, Math.min(w, h), job.pts);
+  const bend = env.stretch && isPoint(env.stretch.point)
+    ? { pointPx: stageToPx(env.stretch.point, w, h, crop), t: env.stretch.t }
+    : null;
+  job.count = sampleStringPoints(job.aPx, job.bPx, env.preview ? null : str, now, segments, Math.min(w, h), job.pts, bend);
+  job.stretch = bend ? env.stretch : null;
   const tension = Number.isFinite(env.tension) ? env.tension
     : (str && Number.isFinite(str.tension) ? str.tension : tensionFor(a, b));
   job.color = tensionLUTColor(theme, tension);
@@ -541,6 +563,10 @@ function prepareJob(job, str, a, b, env) {
   job.createdAt = str && Number.isFinite(str.createdAt) ? str.createdAt : null;
   job.flash = !env.preview && str && typeof str.vibrationLevel === 'function'
     ? clamp01(str.vibrationLevel(now)) : 0;
+  // Stretch glow grows with ratio (visual tension).
+  if (job.stretch) {
+    job.flash = Math.max(job.flash, clamp01(((env.stretch.ratio ?? 1) - 1) * 1.6));
+  }
   // Base alpha (§2.1): anchored opacity × creation pop × damp; preview 0.95/0.45.
   let alpha;
   if (env.preview) alpha = env.tooShort ? 0.45 : 0.95;
@@ -963,11 +989,16 @@ export function renderScene(ctx, w, h, state = {}) {
   const jobs = [];
   let ji = 0;
   const grab = state.grab && state.grab.string ? state.grab : null;
+  const stretch = state.stretch && state.stretch.string && isPoint(state.stretch.point)
+    ? state.stretch : null;
   for (const str of strings.slice(0, MAX_JOBS - 1)) {
     if (!str || !isPoint(str.a) || !isPoint(str.b)) continue;
+    const isStretched = stretch && stretch.string === str;
     const job = prepareJob(_jobs[ji++], str, str.a, str.b, {
       w, h, theme, tier, now, crop, damp, reducedMotion: reduced,
-      alphaScale: grab && grab.string !== str ? 0.7 : 1, // edited string foreground (§5.2)
+      alphaScale: (grab && grab.string !== str) || (stretch && !isStretched) ? 0.7 : 1,
+      stretch: isStretched ? stretch : null,
+      tension: isStretched && Number.isFinite(stretch.tension) ? stretch.tension : undefined,
     });
     job.minDim = Math.min(w, h);
     if (job.alpha > 0.003) jobs.push(job);
@@ -1062,6 +1093,10 @@ export function renderScene(ctx, w, h, state = {}) {
     const p = grab.string[grab.end || 'b'];
     if (isPoint(p)) drawPinchRing(ctx, stageToPx(p, w, h, crop), { theme, S, now, reducedMotion: reduced, radius: 14 * S });
   }
+  if (stretch) {
+    drawPinchRing(ctx, stageToPx(stretch.point, w, h, crop),
+      { theme, S, now, reducedMotion: reduced, radius: 14 * S });
+  }
   if (Array.isArray(state.hands)) {
     for (const hand of state.hands) {
       if (!hand || !hand.pinching) continue;
@@ -1101,9 +1136,13 @@ export function renderScene(ctx, w, h, state = {}) {
           aPx: previewJob.aPx, bPx: previewJob.bPx, alpha: 0.9, danger: !!preview.tooShort,
         });
       }
+      if (stretch && stretch.noteName) {
+        labelJobs.push({ text: stretch.noteName, pt: stretch.point, alpha: 0.95 });
+      }
       const anchored = [];
       for (const job of jobs) {
         if (job.preview || !job.str) continue;
+        if (stretch && stretch.string === job.str) continue; // bent label above
         const name = job.str.noteName || job.str.label;
         if (!name) continue;
         let alpha = 0;

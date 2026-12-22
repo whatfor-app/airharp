@@ -16,10 +16,13 @@
 
 import {
   AudioEngine, midiForDegree, noteName as midiNoteName, velocityFromSpeed,
+  freqFromMidi,
 } from './audio.js';
 import { checkFingertipCrossing } from './gesture.js';
 import { StringModel, lengthNorm, tensionFromLength, MIN_STRING_LENGTH_NORM } from './strings.js';
-import { InteractionController } from './interaction.js';
+import {
+  InteractionController, findStretchCandidate, stretchGeometry,
+} from './interaction.js';
 import { HandTracker, loadHandLandmarker, startCamera, flipCamera, stopCamera,
   ensureVideoPlaying, withTimeout, createModelLoader, shouldPreloadModel,
   warmRuntimeCache } from './tracking.js';
@@ -72,6 +75,7 @@ const S = {
   preview: null, // {a,b,tension,noteName,tooShort,kind}
   grab: null, // {string, end}
   grabCandidate: null,
+  stretch: null, // {string, point, t, ratio, tension, noteName}
   deleteProgress: null, // {string, point, progress}
   damp: 0, // 0..1 visual damp amount
   lastPluckAt: -Infinity,
@@ -195,6 +199,7 @@ function pluckCrossings(prev, curr, velocity, now, { hand = null } = {}) {
   if (!prev || !curr) return 0;
   let plucked = 0;
   for (const str of model.active) {
+    if (str.stretch) continue; // held rubber band: release plucks it
     if (!isEntranceComplete(str, now)) continue;
     const hit = checkFingertipCrossing(prev, curr, str.a, str.b);
     if (!hit.crossed) continue;
@@ -204,6 +209,55 @@ function pluckCrossings(prev, curr, velocity, now, { hand = null } = {}) {
     if (pluckString(str, velocity, hit.t, now, hit.point, { dir, hand })) plucked++;
   }
   return plucked;
+}
+
+/* ------------------------------------------------------------------ */
+/* Rubber-band stretch (one-hand pinch / pointer drag on a string)     */
+/* ------------------------------------------------------------------ */
+
+// Live stretch: deform + soft bend-preview tone (pitch rises with
+// ratio) + bent note label. Shared by hand FSM and touch drag.
+function applyStretchVisual(string, t, point, now) {
+  const g = stretchGeometry(string, point, t, aspect());
+  if (!g) return null;
+  string.stretch = {
+    point: { ...g.point }, t, ratio: g.ratio, tension: g.tension,
+    bendSemitones: g.bendSemitones, velocity: g.velocity,
+  };
+  const base = noteForString(string, S.scale);
+  const bentMidi = base.midi + g.bendSemitones;
+  S.stretch = {
+    string, point: { ...g.point }, t, ratio: g.ratio,
+    tension: g.tension, noteName: midiNoteName(Math.round(bentMidi)),
+  };
+  audio.updatePreview(freqFromMidi(bentMidi), 35); // soft, existing gain
+  return g;
+}
+
+function endStretchVisual(string) {
+  if (string) string.stretch = null;
+  S.stretch = null;
+  audio.stopPreview();
+}
+
+// Release: snap back straight and pluck at the bent pitch, velocity
+// from stretch amount. Tiny stretches stay silent.
+function releaseStretchPluck(string, t, point, now) {
+  const g = stretchGeometry(string, point, t, aspect());
+  endStretchVisual(string);
+  if (!g || !g.shouldSound || string.fading) return false;
+  const base = noteForString(string, S.scale);
+  const bentMidi = base.midi + g.bendSemitones;
+  // Deflect away from the pull side: sign of pull across the normal.
+  const sx = string.b.x - string.a.x, sy = string.b.y - string.a.y;
+  const mx = string.a.x + sx * t, my = string.a.y + sy * t;
+  const dir = (sx * (point.y - my) - sy * (point.x - mx)) >= 0 ? 1 : -1;
+  string.pluck(g.velocity, t, now, dir);
+  refreshNoteName(string);
+  audio.pluckNote(bentMidi, g.velocity);
+  S.lastPluckAt = now;
+  sparkles.spawnPluck(point, g.velocity, now, { mult: sparkleMult() });
+  return true;
 }
 
 /* ------------------------------------------------------------------ */
@@ -327,6 +381,18 @@ const controller = new InteractionController({
       sparkles.spawnDelete(point || string.midpoint, now, { mult: sparkleMult() });
     },
     onDeleteCancel() { S.deleteProgress = null; },
+    onStretchStart({ string, t, point, now }) {
+      S.deleteProgress = null;
+      applyStretchVisual(string, t, point, now);
+      sparkles.spawnGrab(point, now, { mult: sparkleMult() });
+    },
+    onStretchMove({ string, t, point, now }) {
+      applyStretchVisual(string, t, point, now);
+    },
+    onStretchRelease({ string, t, point, now }) {
+      releaseStretchPluck(string, t, point, now);
+    },
+    onStretchCancel({ string }) { endStretchVisual(string); },
     onCancel() { S.preview = null; audio.stopPreview(); },
     onHint({ message }) { ui.setHint(message, { timeout: 2400 }); },
   },
@@ -364,6 +430,18 @@ touch.attach(canvas, {
     S.preview = null;
     audio.stopPreview();
     if (reason === 'too-short') ui.setHint('Too short — pull further apart', { timeout: 2400 });
+  },
+  onStretchProbe(point) {
+    if (!S.started || S.mode === 'demo') return null;
+    const hit = findStretchCandidate(point, model, aspect(), { touch: true });
+    return hit ? { string: hit.string, t: hit.t } : null;
+  },
+  onStretchMove({ point, token }) {
+    applyStretchVisual(token.string, token.t, point, performance.now());
+  },
+  onStretchEnd({ point, token, cancelled }) {
+    if (cancelled || !point) endStretchVisual(token.string);
+    else releaseStretchPluck(token.string, token.t, point, performance.now());
   },
   onPointers(list) { S.touchPointers = list; },
 });
@@ -713,6 +791,7 @@ function sceneState(now, { clean = false } = {}) {
     deleteProgress: clean ? null : S.deleteProgress,
     grab: clean ? null : S.grab,
     grabCandidate: clean ? null : S.grabCandidate,
+    stretch: S.stretch,
     damp: S.damp,
     labels: clean ? false : undefined,
   };

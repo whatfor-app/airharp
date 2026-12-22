@@ -47,7 +47,7 @@ export const MODEL_URL =
  * control the very first page load, so first-load model/WASM fetches can
  * bypass the SW fetch handler entirely (startup-speed fix, build .3).
  */
-export const MP_RUNTIME_CACHE = 'airharp-2026-12-22.3-runtime';
+export const MP_RUNTIME_CACHE = 'airharp-2026-12-22.4-runtime';
 
 /** Same allowlist as sw.js RUNTIME_ALLOW (SW cannot import this module). */
 export const MP_RUNTIME_ALLOW = Object.freeze([

@@ -1,7 +1,9 @@
 // AirHarp — interaction finite-state machine. Pure, no DOM/WebAudio.
 // Implements research/piece-strings.md §4-§8. The one-sentence model:
-//   one pinch = edit an existing string (grab endpoint / hold-delete),
-//   two pinches = create. Everything else is guards around that.
+//   one pinch = edit an existing string (grab endpoint / stretch the
+//   middle rubber-band style / hold-delete), two pinches = create.
+//   Mid-string pinch + pull = stretch; mid-string pinch + still hold =
+//   delete. Everything else is guards around that.
 //
 // The controller MUTATES the StringModel it is given (anchors, moves
 // endpoints, deletes) and emits intents through callbacks for the
@@ -58,8 +60,17 @@
 //   onDeleteProgress({string, progress:0..1, point, t, phase, hand})
 //   onDelete({string, snapshot, point, t, velocity, hand})
 //   onDeleteCancel({string, reason:'released'|'lost'|'drift'|
-//                   'off-string'|'moved'|'converted-to-create'|'system'|
-//                   'string-gone', hand})
+//                   'off-string'|'moved'|'converted-to-create'|
+//                   'converted-to-stretch'|'system'|'string-gone', hand})
+//   onStretchCandidate({string, t, point, distanceSs, hand})
+//   onStretchStart({string, t, point, hand})  // pull confirmed
+//   onStretchMove({string, t, point, ratio, tension, bendSemitones,
+//                  velocity, hand})
+//   onStretchRelease({string, t, point, ratio, bendSemitones, velocity,
+//                     shouldSound, hand}) // snap-back pluck intent
+//   onStretchCancel({string, reason:'released-before-confirm'|'too-small'|
+//                    'lost'|'converted-to-create'|'system'|'string-gone',
+//                    hand})
 //   onCancel({phase:'creating', reason:'lost'|'system', hand})
 //   onHint({code:'too-short'|'grab-too-short'|'pinch-to-move'|
 //           'hold-to-remove', message, point?})
@@ -100,6 +111,13 @@ export const GRAB_CONFIRM_MOVE = 0.02; // ss of drag confirms a grab early
 export const PLUCK_SUPPRESS_AFTER_GRAB_MS = 250;
 export const PLUCK_SUPPRESS_AFTER_ANCHOR_MS = 250;
 export const GRAB_REVERT_TWEEN_MS = 180;
+export const STRETCH_RADIUS = 0.06; // generous: pinch near string grabs it
+export const STRETCH_RADIUS_TOUCH = 0.085;
+export const STRETCH_T_MIN = 0.08; // outside this is endpoint-grab territory
+export const STRETCH_T_MAX = 0.92;
+export const STRETCH_CONFIRM_PULL = 0.05; // ss perpendicular pull confirms
+export const STRETCH_MIN_RATIO = 1.03; // below: release is silent
+export const PLUCK_SUPPRESS_AFTER_STRETCH_MS = 250;
 
 export const INTERACTION_STATES = Object.freeze({
   IDLE: 'idle',
@@ -108,6 +126,8 @@ export const INTERACTION_STATES = Object.freeze({
   GRABBING: 'grabbing',
   DELETE_CANDIDATE: 'delete-candidate',
   DELETE_HOLD: 'delete-hold',
+  STRETCH_CANDIDATE: 'stretch-candidate',
+  STRETCHING: 'stretching',
   INERT_PINCH: 'inert-pinch',
 });
 
@@ -225,6 +245,59 @@ export function findDeleteCandidate(point, strings, aspect = 1, opts = {}) {
   return best;
 }
 
+/**
+ * Nearest stretchable string segment within STRETCH_RADIUS (touch:
+ * STRETCH_RADIUS_TOUCH) of `point`, closest point at t in
+ * [STRETCH_T_MIN, STRETCH_T_MAX] (near an endpoint is grab territory).
+ * Fading/pinned strings are never candidates. Priority at pinch-start:
+ * endpoint grab > delete/stretch candidate (same string) > create.
+ * @returns {{string, t:number, point:{x,y}, distanceSs:number}|null}
+ */
+export function findStretchCandidate(point, strings, aspect = 1, opts = {}) {
+  const p = toPoint(point);
+  if (!p) return null;
+  const radius = opts.radius ?? (isTouchOpts(opts) ? STRETCH_RADIUS_TOUCH : STRETCH_RADIUS);
+  let best = null;
+  for (const s of stringList(strings)) {
+    if (!s || s.fading || s.pinned) continue;
+    const c = closestPointOnSegmentSs(p, s.a, s.b, aspect);
+    if (!c || c.distanceSs > radius || c.t < STRETCH_T_MIN || c.t > STRETCH_T_MAX) continue;
+    if (!best || c.distanceSs < best.distanceSs - TIE_EPSILON
+      || (Math.abs(c.distanceSs - best.distanceSs) <= TIE_EPSILON && isNewer(s, best.string))) {
+      best = { string: s, t: c.t, point: c.point, distanceSs: c.distanceSs };
+    }
+  }
+  return best;
+}
+
+/**
+ * Rubber-band geometry for pulling `string` at grab point `point`
+ * (fractional position `t` along the rest string). Pure.
+ * ratio = deformed length / rest length (>= ~1); pitch bends UP with
+ * stretch: bendSemitones = clamp(18*log2(ratio), 0, 12); release
+ * velocity grows with ratio; tension (colour/glow) rises toward 1.
+ */
+export function stretchGeometry(string, point, t = 0.5, aspect = 1) {
+  const p = toPoint(point);
+  if (!string || !p || !toPoint(string.a) || !toPoint(string.b)) return null;
+  const rest = Math.hypot(string.b.x - string.a.x, string.b.y - string.a.y);
+  if (!(rest > 1e-9)) return null;
+  const deformed = Math.hypot(p.x - string.a.x, p.y - string.a.y)
+    + Math.hypot(string.b.x - p.x, string.b.y - p.y);
+  const ratio = Math.max(1, deformed / rest);
+  const bendSemitones = Math.min(12, Math.max(0, 18 * Math.log2(ratio)));
+  const velocity = Math.min(1, Math.max(0.2, 0.25 + (ratio - 1) * 1.1));
+  const baseTension = Number.isFinite(string.tension)
+    ? string.tension : tensionFromLength(lengthNormOf(string.a, string.b));
+  const tension = clamp01(baseTension + (ratio - 1) * 0.9);
+  const closest = closestPointOnSegmentSs(p, string.a, string.b, aspect);
+  return {
+    string, point: { ...p }, t: clamp01(t), ratio, bendSemitones,
+    velocity, tension, pullSs: closest ? closest.distanceSs : 0,
+    shouldSound: ratio >= STRETCH_MIN_RATIO,
+  };
+}
+
 // --- Controller ---------------------------------------------------------------
 
 const DEFAULT_CONFIG = {
@@ -244,6 +317,9 @@ const DEFAULT_CONFIG = {
   grabRadiusTouch: GRAB_RADIUS_TOUCH,
   deleteBand: DELETE_BAND,
   deleteBandTouch: DELETE_BAND_TOUCH,
+  stretchRadius: STRETCH_RADIUS,
+  stretchRadiusTouch: STRETCH_RADIUS_TOUCH,
+  stretchConfirmPull: STRETCH_CONFIRM_PULL,
 };
 
 export class InteractionController {
@@ -307,12 +383,20 @@ export class InteractionController {
     const del = c?.kind === 'delete'
       ? { string: c.string, hand: c.hand, progress: c.progress ?? 0, point: { ...c.pointOnString }, t: c.t, phase: this.state }
       : null;
+    const stretch = c?.kind === 'stretch'
+      ? { string: c.string, hand: c.hand, t: c.t, confirmed: !!c.confirmed,
+          point: c.geometry ? { ...c.geometry.point } : { ...c.pointOnString },
+          ratio: c.geometry?.ratio ?? 1, tension: c.geometry?.tension ?? c.string.tension,
+          bendSemitones: c.geometry?.bendSemitones ?? 0,
+          velocity: c.geometry?.velocity ?? 0 }
+      : null;
     return {
       state: this.state,
       now: this._lastNow,
       preview: this.preview,
       grab,
       delete: del,
+      stretch,
       spentHands: [...this._spent],
       hands: this._hands.map((h) => (h ? { ...h, point: h.point ? { ...h.point } : null } : null)),
     };
@@ -350,7 +434,7 @@ export class InteractionController {
 
   /** isPluckSuppressed + the string's own cooldown/fading rules. */
   canPluck(hand, string, now = this._lastNow) {
-    if (!string || string.fading) return false;
+    if (!string || string.fading || string.stretch) return false;
     if (this.isPluckSuppressed(hand, string, now)) return false;
     return typeof string.canPluck === 'function' ? string.canPluck(now) : true;
   }
@@ -391,6 +475,9 @@ export class InteractionController {
         phase: 'cancelled', hand: c.hand, now,
       });
       this._emit('onDeleteCancel', { string: c.string, reason, hand: c.hand, now });
+    } else if (c.kind === 'stretch') {
+      this._clearStretch(c);
+      this._emit('onStretchCancel', { string: c.string, reason, hand: c.hand, now });
     }
     this._settle(now, reason);
     return true;
@@ -448,6 +535,8 @@ export class InteractionController {
       case INTERACTION_STATES.GRABBING: this._updateGrab(hands, now); break;
       case INTERACTION_STATES.DELETE_CANDIDATE:
       case INTERACTION_STATES.DELETE_HOLD: this._updateDelete(hands, now); break;
+      case INTERACTION_STATES.STRETCH_CANDIDATE:
+      case INTERACTION_STATES.STRETCHING: this._updateStretch(hands, now); break;
       case INTERACTION_STATES.INERT_PINCH: this._updateInert(hands, now); break;
       default: this._updateIdle(hands, now);
     }
@@ -599,6 +688,19 @@ export class InteractionController {
       return;
     }
 
+    // Stretch candidate: pinch near the middle of a string (generous
+    // radius) grabs that point; pulling confirms the rubber-band stretch.
+    // Endpoint grab already won above; delete (still hold) wins when the
+    // pinch is inside the delete band and stays still.
+    const stretch = findStretchCandidate(hand.point, this.model, this.aspect, {
+      ...opts,
+      radius: this._touch ? this.config.stretchRadiusTouch : this.config.stretchRadius,
+    });
+    if (stretch) {
+      this._enterStretchCandidate(hand, stretch, now);
+      return;
+    }
+
     // No candidate (or the only candidate is pinned by the other hand):
     // one pinch alone does nothing confusing; a second inside the
     // confirm window creates.
@@ -652,6 +754,11 @@ export class InteractionController {
         phase: 'cancelled', hand: prev.hand, now,
       });
       this._emit('onDeleteCancel', { string: prev.string, reason: 'converted-to-create', hand: prev.hand, now });
+    } else if (prev?.kind === 'stretch') {
+      this._clearStretch(prev);
+      this._emit('onStretchCancel', {
+        string: prev.string, reason: 'converted-to-create', hand: prev.hand, now,
+      });
     }
     this._ctx = {
       kind: 'create',
@@ -885,6 +992,23 @@ export class InteractionController {
       this._spent.add(other.index); // delete intent established
     }
 
+    // Pulling away from the string converts delete -> stretch (the
+    // rubber band). Checked before drift/speed guards: a deliberate pull
+    // is fast and off-band by definition. Drift ALONG the string still
+    // cancels delete below.
+    const pull = closestPointOnSegmentSs(hand.point, c.string.a, c.string.b, this.aspect);
+    if (pull && pull.distanceSs > this.config.stretchConfirmPull) {
+      this._emit('onDeleteProgress', {
+        string: c.string, progress: 0, point: { ...c.pointOnString }, t: c.t,
+        phase: 'cancelled', hand: c.hand, now,
+      });
+      this._emit('onDeleteCancel', { string: c.string, reason: 'converted-to-stretch', hand: c.hand, now });
+      const stretchCtx = this._stretchCtx(c.hand, c.string, c.t, c.pointOnString, c.startPoint, c.startedAt);
+      this._ctx = stretchCtx;
+      this._confirmStretch(stretchCtx, hand, now);
+      return;
+    }
+
     // Drift / off-string guards: exceeding either cancels to inert —
     // sliding into a grab from a failed delete is not allowed, and
     // pinching elsewhere then sliding on never arms delete at all
@@ -945,6 +1069,139 @@ export class InteractionController {
       }
       this._settle(now, 'deleted');
     }
+  }
+
+  // -- Stretch (rubber band) ---------------------------------------------------
+
+  _stretchCtx(handIndex, string, t, pointOnString, startPoint, startedAt) {
+    return {
+      kind: 'stretch',
+      hand: handIndex,
+      string,
+      t,
+      pointOnString: { ...pointOnString },
+      startPoint: { ...startPoint },
+      startedAt,
+      confirmed: false,
+      geometry: null,
+    };
+  }
+
+  _enterStretchCandidate(hand, candidate, now) {
+    const c = this._stretchCtx(hand.index, candidate.string, candidate.t,
+      candidate.point, hand.point, now);
+    candidate.string.pinned = true; // never cap-evict from under the hand
+    this._ctx = c;
+    this._setState(INTERACTION_STATES.STRETCH_CANDIDATE, now, 'stretch-candidate');
+    this._emit('onStretchCandidate', {
+      string: c.string, t: c.t, point: { ...c.pointOnString },
+      distanceSs: candidate.distanceSs, hand: hand.index, now,
+    });
+    this._hintOnce('pinch-string-stretch', 'Pinch a string and pull to stretch it',
+      c.pointOnString, now);
+  }
+
+  _clearStretch(c) {
+    if (c?.string) {
+      c.string.pinned = false;
+      if (c.string.stretch) c.string.stretch = null;
+    }
+  }
+
+  _confirmStretch(c, hand, now) {
+    c.confirmed = true;
+    c.string.pinned = true;
+    c.string.dampExcitations?.(0.4); // holding a ringing string quietens it
+    this._setState(INTERACTION_STATES.STRETCHING, now, 'stretch-confirmed');
+    this._emit('onStretchStart', {
+      string: c.string, t: c.t, point: { ...hand.point }, hand: c.hand, now,
+    });
+    this._applyStretch(c, hand, now);
+  }
+
+  _applyStretch(c, hand, now) {
+    const point = {
+      x: Math.min(0.98, Math.max(0.02, hand.point.x)),
+      y: Math.min(0.98, Math.max(0.02, hand.point.y)),
+    };
+    const geometry = stretchGeometry(c.string, point, c.t, this.aspect);
+    if (!geometry) return;
+    c.geometry = geometry;
+    // Renderer deformation state; endpoints never move, so release/lost
+    // snap-back is just clearing this.
+    c.string.stretch = {
+      point: { ...point }, t: c.t, ratio: geometry.ratio,
+      tension: geometry.tension, bendSemitones: geometry.bendSemitones,
+      velocity: geometry.velocity,
+    };
+    this._emit('onStretchMove', {
+      string: c.string, t: c.t, point: { ...point },
+      ratio: geometry.ratio, tension: geometry.tension,
+      bendSemitones: geometry.bendSemitones, velocity: geometry.velocity,
+      pullSs: geometry.pullSs, hand: c.hand, now,
+    });
+  }
+
+  _updateStretch(hands, now) {
+    const c = this._ctx;
+    const hand = hands[c.hand];
+    const other = hands[1 - c.hand];
+
+    if (c.string.fading || !this._inModel(c.string)) {
+      this._clearStretch(c);
+      this._emit('onStretchCancel', { string: c.string, reason: 'string-gone', hand: c.hand, now });
+      this._settle(now, 'string-gone');
+      return;
+    }
+    if (hand.lost) {
+      // Lost is a cancel, never a pluck: string snaps back silently.
+      this._clearStretch(c);
+      this._emit('onStretchCancel', { string: c.string, reason: 'lost', hand: c.hand, now });
+      this._settle(now, 'lost');
+      return;
+    }
+    if (!hand.pinching) {
+      if (!c.confirmed) {
+        this._clearStretch(c);
+        this._emit('onStretchCancel', {
+          string: c.string, reason: 'released-before-confirm', hand: c.hand, now,
+        });
+        this._settle(now, 'released-before-confirm');
+        return;
+      }
+      // Snap back + pluck. Geometry from the last held frame (release
+      // point may already be opening fingers).
+      const g = c.geometry ?? stretchGeometry(c.string, c.pointOnString, c.t, this.aspect);
+      this._clearStretch(c);
+      this.suppressPluck(c.hand, c.string, PLUCK_SUPPRESS_AFTER_STRETCH_MS, now);
+      if (g && g.shouldSound) {
+        this._emit('onStretchRelease', {
+          string: c.string, t: c.t, point: { ...g.point }, ratio: g.ratio,
+          bendSemitones: g.bendSemitones, velocity: g.velocity,
+          shouldSound: true, hand: c.hand, now,
+        });
+      } else {
+        this._emit('onStretchCancel', { string: c.string, reason: 'too-small', hand: c.hand, now });
+      }
+      this._settle(now, 'stretch-released');
+      return;
+    }
+
+    if (other.justStarted && !this._spent.has(other.index)) {
+      if (!c.confirmed && now - c.startedAt <= this.config.confirmWindowMs) {
+        this._startCreating(hands, now, c.hand);
+        return;
+      }
+      this._spent.add(other.index); // stretch intent established; no creation
+    }
+
+    if (!c.confirmed) {
+      const pull = closestPointOnSegmentSs(hand.point, c.string.a, c.string.b, this.aspect);
+      if (!pull || pull.distanceSs <= this.config.stretchConfirmPull) return; // still candidate
+      this._confirmStretch(c, hand, now);
+      return;
+    }
+    this._applyStretch(c, hand, now);
   }
 
   _cancelDelete(now, reason, { inert = false } = {}) {

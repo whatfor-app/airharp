@@ -25,7 +25,12 @@
 //     'right-click' | 'pointercancel' | 'blur' | 'mode' | 'disabled' |
 //     'touch-takeover' | 'drag'
 //   onPointers([{pointerId, pointerType, point, role}])  role:
-//     'pluck'|'pinch'|'spent'|'ignored' — for fingertip rings/trails.
+//     'pluck'|'pinch'|'spent'|'ignored'|'stretch' — fingertip rings/trails.
+//   onStretchProbe(point) -> token|null  (optional; single pointer down
+//     near an existing string: truthy token = this drag stretches it)
+//   onStretchMove({point, token, pointerId})
+//   onStretchEnd({point, token, pointerId, cancelled, reason?})
+//     A second pointer within 250ms converts stretch -> two-touch create.
 //   onStateChange(state, prevState)
 //
 // Modes: 'touch' (full create+pluck) and 'camera' (pluck-drag only;
@@ -34,7 +39,8 @@
 import { dist } from './gesture.js';
 import { lengthNorm, MIN_STRING_LENGTH_NORM } from './strings.js';
 
-export const TOUCH_STATES = Object.freeze(['IDLE', 'ONE', 'TWO', 'ARMED', 'SHIFT', 'SPENT']);
+export const TOUCH_STATES = Object.freeze(['IDLE', 'ONE', 'TWO', 'ARMED', 'SHIFT', 'SPENT', 'STRETCH']);
+export const STRETCH_CREATE_WINDOW_MS = 250;
 export const PLUCK_MOVE_THRESHOLD = 0.015; // move before a drag plucks / a click stops being a click
 export const SPENT_MOVE_THRESHOLD = 0.03; // leftover finger must move this far to pluck
 export const CLICK_MAX_MS = 400;
@@ -71,6 +77,7 @@ export class TouchController {
     this._armedA = null;
     this._armedDownId = null; // mouse down that may complete click-click
     this._shiftId = null;
+    this._stretch = null; // {id, token, downTime}
     this._listeners = [];
   }
 
@@ -127,6 +134,7 @@ export class TouchController {
     const next = mode === 'camera' ? 'camera' : 'touch';
     if (next === this.mode) return;
     this.mode = next;
+    if (this.state === 'STRETCH') this._endStretch('mode', true);
     this._cancelPreview('mode');
     this._resetPointersToIgnored();
     this._setState('IDLE');
@@ -136,6 +144,7 @@ export class TouchController {
   setEnabled(enabled) {
     this.enabled = !!enabled;
     if (!this.enabled) {
+      if (this.state === 'STRETCH') this._endStretch('disabled', true);
       this._cancelPreview('disabled');
       this._resetPointersToIgnored();
       this._setState('IDLE');
@@ -145,7 +154,8 @@ export class TouchController {
 
   /** Cancel preview/armed/shift without anchoring (e.g. Preset tapped). */
   cancel(reason = 'escape') {
-    if (this.state === 'ARMED') this._cancelArmed(reason);
+    if (this.state === 'STRETCH') this._endStretch(reason, true);
+    else if (this.state === 'ARMED') this._cancelArmed(reason);
     else if (this.state === 'TWO' || this.state === 'SHIFT') {
       this._cancelPreview(reason);
       this._resetPointersToIgnored();
@@ -214,8 +224,15 @@ export class TouchController {
     };
 
     switch (this.state) {
-      case 'IDLE':
-        if (this.mode === 'touch' && type === 'mouse' && e.shiftKey) {
+      case 'IDLE': {
+        const token = !(type === 'mouse' && e.shiftKey)
+          ? this._callbacks.onStretchProbe?.(point) : null;
+        if (token) {
+          rec.role = 'stretch';
+          this._pointers.set(id, rec);
+          this._stretch = { id, token, downTime: now };
+          this._setState('STRETCH');
+        } else if (this.mode === 'touch' && type === 'mouse' && e.shiftKey) {
           rec.role = 'pinch';
           this._pointers.set(id, rec);
           this._shiftId = id;
@@ -226,6 +243,24 @@ export class TouchController {
           this._setState('ONE');
         }
         break;
+      }
+
+      case 'STRETCH': {
+        // Second pointer fast = two-touch create intent wins.
+        if (this.mode === 'touch' && this._stretch
+            && now - this._stretch.downTime <= STRETCH_CREATE_WINDOW_MS) {
+          const first = [...this._pointers.values()][0];
+          this._endStretch('converted-to-create', true, { keepPointers: true });
+          first.role = 'pinch'; first.plucking = false;
+          rec.role = 'pinch';
+          this._pointers.set(id, rec);
+          this._setState('TWO');
+          this._setPreview(first.point, point, 'two-touch', false);
+        } else {
+          this._ignored.add(id);
+        }
+        break;
+      }
 
       case 'ONE': {
         if (this.mode !== 'touch') { this._ignored.add(id); break; }
@@ -305,6 +340,12 @@ export class TouchController {
         }
         break;
 
+      case 'STRETCH':
+        if (this._stretch && id === this._stretch.id) {
+          this._callbacks.onStretchMove?.({ point, token: this._stretch.token, pointerId: id });
+        }
+        break;
+
       case 'TWO': {
         const [p, q] = [...this._pointers.values()];
         this._setPreview(p.point, q.point, 'two-touch', false);
@@ -356,6 +397,11 @@ export class TouchController {
     const move = Math.max(rec.maxMove, dist(rec.downPoint, rec.point));
 
     switch (this.state) {
+      case 'STRETCH': {
+        this._endStretch('released', false);
+        break;
+      }
+
       case 'ONE': {
         this._pointers.delete(id);
         this._setState('IDLE');
@@ -438,7 +484,9 @@ export class TouchController {
     if (!rec) return false;
     const now = e?.timeStamp ?? Date.now();
 
-    if (this.state === 'TWO') {
+    if (this.state === 'STRETCH') {
+      this._endStretch('pointercancel', true);
+    } else if (this.state === 'TWO') {
       // OS took the gesture: discard preview, no anchor/note/hint (§3.2).
       this._pointers.delete(id);
       this._clearPreview();
@@ -475,6 +523,7 @@ export class TouchController {
   handleKey(e) {
     if (!e || (e.key !== 'Escape' && e.key !== 'Esc')) return false;
     if (this.state === 'ARMED') return this._cancelArmed('escape');
+    if (this.state === 'STRETCH') { this._endStretch('escape', true); return true; }
     if (this.state === 'TWO' || this.state === 'SHIFT') {
       this.cancel('escape');
       return true;
@@ -491,6 +540,7 @@ export class TouchController {
 
   /** Window blur: cancel without anchoring, never leave a stuck preview. */
   handleBlur() {
+    if (this.state === 'STRETCH') { this._endStretch('blur', true); return true; }
     if (this.state === 'ARMED') { this._cancelArmed('blur'); return true; }
     if (this.state === 'TWO' || this.state === 'SHIFT') { this.cancel('blur'); return true; }
     if (this.state !== 'IDLE') {
@@ -504,6 +554,22 @@ export class TouchController {
   }
 
   // --- internals ----------------------------------------------------------
+
+  _endStretch(reason, cancelled, { keepPointers = false } = {}) {
+    const st = this._stretch;
+    if (!st) return;
+    this._stretch = null;
+    const rec = this._pointers.get(st.id);
+    const point = rec ? { ...rec.point } : null;
+    if (!keepPointers) {
+      this._pointers.delete(st.id);
+      this._setState('IDLE');
+    }
+    this._callbacks.onStretchEnd?.({
+      point, token: st.token, pointerId: st.id, cancelled, reason,
+    });
+    if (!keepPointers) this._emitPointers();
+  }
 
   _finishCreate(a, b, source) {
     const len = lengthNorm(a, b);
@@ -604,6 +670,7 @@ export class TouchController {
     this._armedA = null;
     this._armedDownId = null;
     this._shiftId = null;
+    this._stretch = null;
     this.state = 'IDLE';
   }
 
