@@ -47,7 +47,7 @@ export const MODEL_URL =
  * control the very first page load, so first-load model/WASM fetches can
  * bypass the SW fetch handler entirely (startup-speed fix, build .3).
  */
-export const MP_RUNTIME_CACHE = 'airharp-2026-12-22.4-runtime';
+export const MP_RUNTIME_CACHE = 'airharp-2026-12-22.5-runtime';
 
 /** Same allowlist as sw.js RUNTIME_ALLOW (SW cannot import this module). */
 export const MP_RUNTIME_ALLOW = Object.freeze([
@@ -170,7 +170,7 @@ export const TRACKING = Object.freeze({
     pluckLeadCapMs: 16, pluckDispCapQ: 0.030,
   }),
   pinch: Object.freeze({
-    onNear: 0.30, onFar: 0.38, offNear: 0.46, offFar: 0.56,
+    onNear: 0.30, onFar: 0.38, offNear: 0.52, offFar: 0.62, // .5 wider off-band: grab survives a pull
     confirmMs: 40, refractoryMs: 150, coastMs: 120, reserveMs: 800,
     minHandSizeQ: 0.05,
   }),

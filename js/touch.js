@@ -28,6 +28,7 @@
 //     'pluck'|'pinch'|'spent'|'ignored'|'stretch' — fingertip rings/trails.
 //   onStretchProbe(point) -> token|null  (optional; single pointer down
 //     near an existing string: truthy token = this drag stretches it)
+//   onStretchStart({point, token, pointerId}) — instant grab (.5)
 //   onStretchMove({point, token, pointerId})
 //   onStretchEnd({point, token, pointerId, cancelled, reason?})
 //     A second pointer within 250ms converts stretch -> two-touch create.
@@ -232,6 +233,7 @@ export class TouchController {
           this._pointers.set(id, rec);
           this._stretch = { id, token, downTime: now };
           this._setState('STRETCH');
+          this._callbacks.onStretchStart?.({ point, token, pointerId: id });
         } else if (this.mode === 'touch' && type === 'mouse' && e.shiftKey) {
           rec.role = 'pinch';
           this._pointers.set(id, rec);

@@ -216,6 +216,21 @@ export function bendFreqForLength(lengthNorm, scaleName = 'majorPent', rootMidi 
   return previewBend(lengthNorm, scaleName, rootMidi).freq;
 }
 
+/**
+ * Live rubber-band stretch pitch (.5): frequency while holding a
+ * stretched string. ratio 1 = rest freq; bend = clamp(18*log2(ratio),
+ * 0, 12) semitones, so freq rises monotonically with stretch and caps
+ * at one octave. Pure — unit-tested without WebAudio.
+ */
+export function stretchBendSemitones(ratio) {
+  const r = Number.isFinite(ratio) ? Math.max(1, ratio) : 1;
+  return Math.min(12, Math.max(0, 18 * Math.log2(r)));
+}
+export function stretchFreq(baseFreq, ratio) {
+  if (!Number.isFinite(baseFreq) || baseFreq <= 0) return baseFreq;
+  return baseFreq * Math.pow(2, stretchBendSemitones(ratio) / 12);
+}
+
 /* ------------------------------------------------------------------ */
 /* Karplus-Strong + impulse response (pure DSP, no WebAudio)           */
 /* ------------------------------------------------------------------ */
@@ -1243,8 +1258,25 @@ export class AudioEngine {
     return { ...bend, played };
   }
 
+  /**
+   * Live stretch tone (.5): continuous oscillator whose frequency
+   * follows stretch ratio in real time (glide tau 30ms), soft gain
+   * swelling slightly with tension. Starts on grab, call every frame
+   * while pulling, stopPreview() on release before the snap pluck.
+   * Returns the live frequency (Hz), or null pre-ensure.
+   */
+  updateStretchPreview(baseFreq, ratio) {
+    const freq = stretchFreq(baseFreq, ratio);
+    if (!Number.isFinite(freq) || freq <= 0) return null;
+    const r = Number.isFinite(ratio) ? Math.max(1, ratio) : 1;
+    this.setPreviewGain(Math.min(0.11, 0.045 + (r - 1) * 0.12));
+    const played = this._preview ? this.updatePreview(freq, 30) : this.startPreview(freq);
+    return played ? freq : null;
+  }
+
   /** Fade out and stop the preview tone. Safe to call when not previewing. */
   stopPreview() {
+    this._previewGainOverride = null;
     if (!this._preview || !this._ctx) { this._preview = null; return; }
     const { osc, gain, harmonicOsc, harmonicGain } = this._preview;
     this._preview = null;

@@ -16,7 +16,7 @@
 // Share/Save do NOT auto-hide: integrator hides on success, so a cancelled
 // share sheet leaves the bar up for retry. Discard auto-hides, then calls
 // onDiscard. Showing again replaces label + callbacks.
-export const BUILD_STAMP = 'AirHarp build 2026-12-22.4';
+export const BUILD_STAMP = 'AirHarp build 2026-12-22.5';
 export const PRESETS = ['fan', 'cross', 'rain'];
 export const SCALES_UI = ['majorPent', 'minorPent', 'hirajoshi'];
 export const INSTRUMENTS = ['harp', 'koto', 'piano'];

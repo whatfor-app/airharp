@@ -215,14 +215,15 @@ function pluckCrossings(prev, curr, velocity, now, { hand = null } = {}) {
 /* Rubber-band stretch (one-hand pinch / pointer drag on a string)     */
 /* ------------------------------------------------------------------ */
 
-// Live stretch: deform + soft bend-preview tone (pitch rises with
-// ratio) + bent note label. Shared by hand FSM and touch drag.
+// Live stretch (.5): deform + continuous tone whose FREQUENCY follows
+// stretch ratio in real time + bent note label. Shared hand/touch.
 function applyStretchVisual(string, t, point, now) {
   const g = stretchGeometry(string, point, t, aspect());
   if (!g) return null;
   string.stretch = {
     point: { ...g.point }, t, ratio: g.ratio, tension: g.tension,
     bendSemitones: g.bendSemitones, velocity: g.velocity,
+    freqMultiplier: g.freqMultiplier,
   };
   const base = noteForString(string, S.scale);
   const bentMidi = base.midi + g.bendSemitones;
@@ -230,7 +231,7 @@ function applyStretchVisual(string, t, point, now) {
     string, point: { ...g.point }, t, ratio: g.ratio,
     tension: g.tension, noteName: midiNoteName(Math.round(bentMidi)),
   };
-  audio.updatePreview(freqFromMidi(bentMidi), 35); // soft, existing gain
+  audio.updateStretchPreview(freqFromMidi(base.midi), g.ratio);
   return g;
 }
 
@@ -434,14 +435,30 @@ touch.attach(canvas, {
   onStretchProbe(point) {
     if (!S.started || S.mode === 'demo') return null;
     const hit = findStretchCandidate(point, model, aspect(), { touch: true });
-    return hit ? { string: hit.string, t: hit.t } : null;
+    if (!hit) return null;
+    return {
+      string: hit.string, t: hit.t,
+      offset: { x: hit.point.x - point.x, y: hit.point.y - point.y },
+      grabPoint: { ...hit.point },
+    };
+  },
+  onStretchStart({ point, token }) {
+    // Instant grab highlight + live tone at rest pitch (.5).
+    applyStretchVisual(token.string, token.t,
+      { x: point.x + token.offset.x, y: point.y + token.offset.y },
+      performance.now());
+    sparkles.spawnGrab(token.grabPoint, performance.now(), { mult: sparkleMult() });
   },
   onStretchMove({ point, token }) {
-    applyStretchVisual(token.string, token.t, point, performance.now());
+    applyStretchVisual(token.string, token.t,
+      { x: point.x + token.offset.x, y: point.y + token.offset.y },
+      performance.now());
   },
   onStretchEnd({ point, token, cancelled }) {
     if (cancelled || !point) endStretchVisual(token.string);
-    else releaseStretchPluck(token.string, token.t, point, performance.now());
+    else releaseStretchPluck(token.string, token.t,
+      { x: point.x + token.offset.x, y: point.y + token.offset.y },
+      performance.now());
   },
   onPointers(list) { S.touchPointers = list; },
 });
