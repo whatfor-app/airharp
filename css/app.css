@@ -1,0 +1,180 @@
+/* AirHarp UI — dark stage, minimal surface. Themes set --accent/--ui-bg/--ui-text. */
+:root{
+  --accent:#39ff78; --ui-bg:rgba(6,20,11,.72); --ui-text:#f2fff5; --ui-dim:rgba(242,255,245,.66);
+  --stage-bg:#030b06; --danger:#ff3b30;
+  --safe-t:env(safe-area-inset-top,0px); --safe-r:env(safe-area-inset-right,0px);
+  --safe-b:env(safe-area-inset-bottom,0px); --safe-l:env(safe-area-inset-left,0px);
+}
+html[data-theme="sunset"]{--accent:#ff8a5c;--ui-bg:rgba(30,10,18,.72);--ui-text:#fff6e8;--ui-dim:rgba(255,246,232,.66);--stage-bg:#0d0510}
+html[data-theme="ice"]{--accent:#59d9ff;--ui-bg:rgba(6,18,34,.72);--ui-text:#effbff;--ui-dim:rgba(239,251,255,.66);--stage-bg:#040a18;--danger:#ff5c7a}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;overflow:hidden;background:var(--stage-bg);color:var(--ui-text);
+  font:16px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  overscroll-behavior:none;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;touch-action:manipulation}
+button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+[hidden]{display:none!important}
+
+/* Stage */
+#stage{position:fixed;inset:0;background:radial-gradient(120% 90% at 50% 35%,#0a1f12 0%,var(--stage-bg) 70%)}
+html[data-theme="sunset"] #stage{background:radial-gradient(120% 90% at 50% 35%,#2a1026 0%,var(--stage-bg) 70%)}
+html[data-theme="ice"] #stage{background:radial-gradient(120% 90% at 50% 35%,#0b1e3a 0%,var(--stage-bg) 70%)}
+#camera,#stage-canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+#camera{object-fit:cover}
+#camera.mirrored{transform:scaleX(-1)}
+#stage-canvas{touch-action:none}
+#frame-guide{position:absolute;top:calc(var(--safe-t) + 10px);bottom:calc(var(--safe-b) + 86px);
+  left:50%;transform:translateX(-50%);aspect-ratio:9/16;max-width:calc(100% - 24px);
+  border:1px dashed rgba(255,255,255,.45);border-radius:14px;pointer-events:none}
+
+/* Hint toast — one line, top centre */
+#hint{position:fixed;z-index:30;top:calc(var(--safe-t) + 14px);left:50%;transform:translateX(-50%);
+  max-width:min(92vw,560px);padding:9px 16px;border-radius:999px;background:var(--ui-bg);
+  backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);text-align:center;font-size:15px;
+  pointer-events:none;transition:opacity .35s}
+#hint.dim{opacity:.4}
+
+/* REC pill + countdown */
+#rec-pill{position:fixed;z-index:31;top:calc(var(--safe-t) + 14px);right:calc(var(--safe-r) + 14px);
+  display:flex;gap:7px;align-items:center;padding:7px 12px;border-radius:999px;
+  background:rgba(0,0,0,.55);font-size:13px;font-weight:600;letter-spacing:.06em;pointer-events:none}
+#rec-dot{width:10px;height:10px;border-radius:50%;background:var(--danger);animation:recpulse 1.2s infinite}
+@keyframes recpulse{50%{opacity:.25}}
+#countdown{position:fixed;inset:0;z-index:40;display:grid;place-items:center;pointer-events:none;
+  background:rgba(0,0,0,.25)}
+#countdown-num{font-size:min(34vw,180px);font-weight:200;color:#fff;text-shadow:0 0 44px var(--accent)}
+
+/* Start / denied overlays */
+#start-overlay,#denied-panel{position:fixed;inset:0;z-index:50;display:flex;flex-direction:column;
+  align-items:center;justify-content:center;gap:18px;padding:calc(var(--safe-t) + 20px) 24px calc(var(--safe-b) + 20px);
+  background:radial-gradient(110% 85% at 50% 32%,rgba(57,255,120,.13),transparent 60%),rgba(0,0,0,.42);text-align:center}
+.start-card{display:flex;flex-direction:column;align-items:center;gap:14px;max-width:440px;width:100%}
+#app-title{margin:0;font-size:clamp(44px,11vw,68px);font-weight:200;letter-spacing:.04em;
+  text-shadow:0 0 34px var(--accent)}
+#start-hint,#denied-message{margin:0;font-size:17px;color:var(--ui-text)}
+#btn-start,#btn-retry-camera{min-width:min(78vw,320px);min-height:64px;padding:16px 44px;border-radius:999px;
+  background:var(--accent);color:#04150a;font-size:22px;font-weight:650;
+  box-shadow:0 0 34px color-mix(in srgb,var(--accent) 55%,transparent)}
+#btn-start:disabled,#btn-retry-camera:disabled{opacity:.55;box-shadow:none}
+.quiet{min-height:44px;padding:10px 18px;border-radius:999px;color:var(--ui-text);
+  border:1px solid color-mix(in srgb,var(--ui-text) 35%,transparent);background:var(--ui-bg)}
+#privacy-line{margin:0;font-size:13px;color:var(--ui-dim)}
+.build-stamp{margin:0;font-size:12px;color:var(--ui-dim);letter-spacing:.03em}
+
+/* Bottom bar */
+#control-bar{position:fixed;z-index:30;left:50%;transform:translateX(-50%);
+  bottom:calc(var(--safe-b) + 12px);display:flex;gap:2px;padding:6px;border-radius:22px;
+  background:var(--ui-bg);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);
+  max-width:calc(100vw - var(--safe-l) - var(--safe-r) - 16px);transition:opacity .25s}
+.bar-btn{min-width:60px;min-height:52px;padding:6px 10px;border-radius:16px;display:flex;
+  flex-direction:column;align-items:center;justify-content:center;gap:1px;font-size:12px;color:var(--ui-text)}
+.bar-btn:active{background:color-mix(in srgb,var(--accent) 22%,transparent)}
+.bar-btn[aria-pressed="true"]{color:var(--accent)}
+.bar-btn.accent{background:var(--accent);color:#04150a;font-weight:650}
+.bar-icon{font-size:19px;line-height:1.1}
+#btn-preset.pulse{animation:presetpulse .9s ease-in-out 1}
+@keyframes presetpulse{50%{background:color-mix(in srgb,var(--accent) 45%,transparent);transform:scale(1.07)}}
+
+/* Preset chips */
+#preset-chips{position:fixed;z-index:29;left:50%;transform:translateX(-50%);
+  bottom:calc(var(--safe-b) + 86px);display:flex;gap:8px}
+.chip{min-height:44px;padding:9px 20px;border-radius:999px;background:var(--ui-bg);
+  backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);font-size:15px}
+.chip[aria-pressed="true"]{background:var(--accent);color:#04150a;font-weight:650}
+
+/* More sheet — compact enough that Record/Beauty are on-screen at 390x844
+   without scrolling (~462px tall: 6 rows x 52 + actions 104 + stamp/padding,
+   bottom edge 86px above safe-area, i.e. clear of the control bar).
+   Segmented rows never wrap: buttons share the row width (unequal flex so
+   long labels like "Video green"/"Soft piano" fit at 390px). On shorter
+   screens it scrolls, with a visible thin scrollbar as the affordance. */
+#more-sheet{position:fixed;z-index:32;left:50%;transform:translateX(-50%);
+  bottom:calc(var(--safe-b) + 86px);width:min(94vw,480px);
+  max-width:calc(100vw - var(--safe-l) - var(--safe-r) - 12px);
+  max-height:min(72vh,560px);max-height:min(72dvh,560px);overflow-y:auto;
+  overscroll-behavior:contain;scrollbar-width:thin;
+  scrollbar-color:color-mix(in srgb,var(--ui-text) 40%,transparent) transparent;
+  padding:12px 14px 8px;border-radius:24px;background:var(--ui-bg);
+  backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);touch-action:pan-y}
+#more-sheet::-webkit-scrollbar{width:4px}
+#more-sheet::-webkit-scrollbar-thumb{border-radius:2px;
+  background:color-mix(in srgb,var(--ui-text) 40%,transparent)}
+.sheet-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 0}
+.sheet-label{font-size:12.5px;color:var(--ui-dim);flex:0 0 62px;white-space:nowrap}
+.segmented{display:flex;gap:4px;flex:1 1 auto;min-width:0;flex-wrap:nowrap}
+.segmented button{flex:1 1 0;min-width:0;min-height:44px;padding:7px 3px;border-radius:999px;
+  font-size:13px;white-space:nowrap;overflow:hidden;
+  border:1px solid color-mix(in srgb,var(--ui-text) 22%,transparent);
+  display:inline-flex;align-items:center;justify-content:center;gap:5px}
+.segmented button:first-child{flex-grow:1.3}
+.segmented button:last-child{flex-grow:.85}
+#seg-instrument button:first-child{flex-grow:.8}
+#seg-instrument button:last-child{flex-grow:1.25}
+.segmented button[aria-pressed="true"]{background:var(--accent);color:#04150a;font-weight:650;border-color:transparent}
+.swatch{width:14px;height:10px;border-radius:5px;flex:0 0 auto}
+.swatch-green{background:linear-gradient(90deg,#fff,#39ff78,#ffc800,#ff50b4,#0ff)}
+.swatch-sunset{background:linear-gradient(90deg,#fff3d6,#ffb347,#ff6b4a,#ff3d7f,#b967ff)}
+.swatch-ice{background:linear-gradient(90deg,#fff,#bff3ff,#4dd8ff,#4d7cff,#7c5cff)}
+.toggle{min-width:72px;min-height:44px;padding:8px 16px;border-radius:999px;font-size:14px;
+  border:1px solid color-mix(in srgb,var(--ui-text) 22%,transparent)}
+.toggle[aria-pressed="true"]{background:var(--accent);color:#04150a;font-weight:650;border-color:transparent}
+.sheet-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px;padding-top:8px}
+.sheet-action{min-height:44px;padding:9px;border-radius:14px;font-size:15px;
+  border:1px solid color-mix(in srgb,var(--ui-text) 22%,transparent)}
+.sheet-action[aria-pressed="true"]{color:var(--accent);border-color:var(--accent)}
+#btn-record[aria-pressed="true"]{color:#fff;background:var(--danger);border-color:transparent;font-weight:650}
+.sheet-stamp{text-align:center;padding:8px 0 2px}
+
+/* Clip review bar — above the control bar/sheet/install hint, below the
+   countdown and start/denied overlays. Stays visible in Beauty mode. */
+#clip-review{position:fixed;z-index:36;left:50%;transform:translateX(-50%);
+  bottom:calc(var(--safe-b) + 86px);width:min(94vw,480px);
+  max-width:calc(100vw - var(--safe-l) - var(--safe-r) - 12px);
+  display:flex;flex-direction:column;gap:8px;padding:12px 14px;border-radius:24px;
+  background:var(--ui-bg);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);
+  text-align:center}
+#clip-review-label{font-size:14px;color:var(--ui-text)}
+.clip-actions{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px}
+.clip-btn{min-height:44px;padding:9px 6px;border-radius:999px;font-size:15px;
+  border:1px solid color-mix(in srgb,var(--ui-text) 25%,transparent)}
+.clip-btn.clip-primary{background:var(--accent);color:#04150a;font-weight:650;border-color:transparent}
+.clip-btn.clip-dim{color:var(--ui-dim)}
+
+/* Install hint — z above bar/chips/sheet as a fail-safe, but ui.js gates it
+   hidden while Start/denied, More sheet, Beauty, recording/framing,
+   countdown, preset chips or clip review are up (QA F7). */
+#install-hint{position:fixed;z-index:33;left:calc(var(--safe-l) + 12px);bottom:calc(var(--safe-b) + 86px);
+  display:flex;align-items:center;gap:8px;max-width:min(88vw,380px);padding:8px 8px 8px 14px;
+  border-radius:999px;background:var(--ui-bg);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);font-size:13px}
+#btn-install{min-height:36px;padding:6px 14px;border-radius:999px;background:var(--accent);color:#04150a;font-weight:650}
+#btn-install-dismiss{min-width:36px;min-height:36px;border-radius:50%;color:var(--ui-dim)}
+
+/* Beauty mode */
+body.beauty #control-bar,body.beauty #hint,body.beauty #install-hint,
+body.beauty #preset-chips,body.beauty #more-sheet{opacity:0;pointer-events:none}
+body.beauty.peek #control-bar{opacity:1;pointer-events:auto}
+#beauty-exit{position:fixed;z-index:35;top:var(--safe-t);right:var(--safe-r);
+  width:44px;height:44px;display:grid;place-items:center}
+#beauty-exit span{width:6px;height:6px;border-radius:50%;background:var(--accent);opacity:.14;
+  box-shadow:0 0 8px var(--accent)}
+body.beauty #beauty-exit span{animation:beautypulse 1.6s ease-out 1}
+@keyframes beautypulse{0%,40%{opacity:.5}100%{opacity:.14}}
+#beauty-toast{position:fixed;z-index:34;left:50%;transform:translateX(-50%);
+  bottom:calc(var(--safe-b) + 28px);padding:9px 16px;border-radius:999px;background:var(--ui-bg);
+  font-size:14px;pointer-events:none;transition:opacity .6s}
+
+@media (prefers-reduced-motion:reduce){
+  #hint,#control-bar,#beauty-toast{transition:none}
+  #rec-dot,#btn-preset.pulse,body.beauty #beauty-exit span{animation:none}
+}
+@media (max-width:380px){
+  .bar-btn{min-width:54px;padding:6px 6px}
+  .sheet-label{flex-basis:52px;font-size:11.5px}
+  .segmented button{font-size:12px;padding-inline:2px}
+  .swatch{width:10px}
+}
+@media (max-height:520px){
+  .sheet-row{padding:2px 0}
+  .segmented button,.toggle,.sheet-action{min-height:40px}
+  .sheet-stamp{padding:4px 0 0}
+}
