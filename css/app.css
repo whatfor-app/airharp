@@ -59,6 +59,7 @@ html[data-theme="ice"] #stage{background:radial-gradient(120% 90% at 50% 35%,#0b
 .quiet{min-height:44px;padding:10px 18px;border-radius:999px;color:var(--ui-text);
   border:1px solid color-mix(in srgb,var(--ui-text) 35%,transparent);background:var(--ui-bg)}
 #privacy-line{margin:0;font-size:13px;color:var(--ui-dim)}
+#preparing-line{margin:0;font-size:13px;color:var(--accent);opacity:.85}
 .build-stamp{margin:0;font-size:12px;color:var(--ui-dim);letter-spacing:.03em}
 
 /* Bottom bar */
@@ -178,3 +179,23 @@ body.beauty #beauty-exit span{animation:beautypulse 1.6s ease-out 1}
   .segmented button,.toggle,.sheet-action{min-height:40px}
   .sheet-stamp{padding:4px 0 0}
 }
+
+/* Guidance / busy / camera-retry (build .3) — guidance is centre-stage,
+   full opacity, and stays until the first string exists. */
+#camera{z-index:0}
+#stage-canvas{z-index:1}
+#guidance{position:fixed;z-index:30;left:50%;top:calc(var(--safe-t) + 16vh);
+  transform:translateX(-50%);max-width:min(92vw,560px);padding:12px 20px;
+  border-radius:999px;background:var(--ui-bg);backdrop-filter:blur(10px);
+  -webkit-backdrop-filter:blur(10px);text-align:center;font-size:17px;
+  font-weight:600;pointer-events:none;box-shadow:0 0 24px rgba(0,0,0,.35)}
+#busy-pill{position:fixed;z-index:30;left:50%;top:calc(var(--safe-t) + 14px);
+  transform:translateX(-50%);padding:8px 16px;border-radius:999px;
+  background:var(--ui-bg);backdrop-filter:blur(10px);
+  -webkit-backdrop-filter:blur(10px);font-size:14px;pointer-events:none}
+#camera-retry{position:fixed;z-index:31;left:50%;top:calc(var(--safe-t) + 16vh + 64px);
+  transform:translateX(-50%);min-height:52px;padding:12px 28px;border-radius:999px;
+  background:var(--accent);color:#04150a;font-size:17px;font-weight:650;
+  box-shadow:0 0 28px color-mix(in srgb,var(--accent) 55%,transparent)}
+body.beauty #guidance,body.beauty #busy-pill{opacity:0;pointer-events:none}
+.bar-icon svg{display:block}
