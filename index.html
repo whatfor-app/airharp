@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en" data-theme="videoGreen">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <title>AirHarp — pinch, pull, pluck</title>
+  <meta name="description" content="Pinch both hands, pull apart, let go, pluck. A harp made of light, on your device.">
+  <meta name="theme-color" content="#030b06">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="AirHarp">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+  <!-- Stage: camera under canvas. Integrator (js/main.js) owns both. -->
+  <main id="stage" aria-label="AirHarp stage">
+    <video id="camera" class="mirrored" playsinline muted autoplay disablepictureinpicture></video>
+    <canvas id="stage-canvas"></canvas>
+    <div id="frame-guide" hidden aria-hidden="true"></div>
+  </main>
+
+  <!-- One-line hint / toast -->
+  <div id="hint" role="status" aria-live="polite" hidden></div>
+
+  <!-- Recording pill -->
+  <div id="rec-pill" hidden aria-live="polite"><span id="rec-dot" aria-hidden="true"></span><span id="rec-label">REC</span><span id="rec-time">0:00</span></div>
+
+  <!-- Countdown overlay (record) -->
+  <div id="countdown" hidden aria-hidden="true"><span id="countdown-num">3</span></div>
+
+  <!-- Preset chips: appear briefly after Preset tap (Fan / Cross / Rain) -->
+  <div id="preset-chips" hidden role="group" aria-label="Preset harp shape">
+    <button type="button" class="chip" data-preset="fan" aria-pressed="true">Fan</button>
+    <button type="button" class="chip" data-preset="cross" aria-pressed="false">Cross</button>
+    <button type="button" class="chip" data-preset="rain" aria-pressed="false">Rain</button>
+  </div>
+
+  <!-- Install hint (small, dismissible, adaptive) -->
+  <div id="install-hint" hidden>
+    <span id="install-text">Install AirHarp</span>
+    <button type="button" id="btn-install" hidden>Install</button>
+    <button type="button" id="btn-install-dismiss" aria-label="Dismiss install hint">✕</button>
+  </div>
+
+  <!-- Clip review: shown after recording stops; Share/Save/Discard are real
+       taps so share keeps user activation. Integrator: ui.showClipReview(). -->
+  <div id="clip-review" hidden role="group" aria-label="Clip ready">
+    <span id="clip-review-label" aria-live="polite">Clip ready</span>
+    <div class="clip-actions">
+      <button type="button" id="btn-clip-share" class="clip-btn clip-primary">Share</button>
+      <button type="button" id="btn-clip-save" class="clip-btn">Save</button>
+      <button type="button" id="btn-clip-discard" class="clip-btn clip-dim">Discard</button>
+    </div>
+  </div>
+
+  <!-- Beauty mode: exit dot (44px hit area, 6px visual) + entry toast -->
+  <button type="button" id="beauty-exit" hidden aria-label="Exit Beauty mode"><span aria-hidden="true"></span></button>
+  <div id="beauty-toast" hidden>Tap any edge to show controls</div>
+
+  <!-- Start overlay: the ONE big action -->
+  <section id="start-overlay" aria-label="Start AirHarp">
+    <div class="start-card">
+      <h1 id="app-title">AirHarp</h1>
+      <p id="start-hint">Pinch both hands · pull apart · let go · pluck</p>
+      <button type="button" id="btn-start">Start</button>
+      <button type="button" id="btn-preset-nocamera" class="quiet">Preset harp — no camera</button>
+      <p id="privacy-line">Camera stays on your device.</p>
+    </div>
+    <p class="build-stamp">AirHarp build 2026-12-22.2</p>
+  </section>
+
+  <!-- Permission-denied / no-camera calm panel -->
+  <section id="denied-panel" hidden aria-label="Camera unavailable">
+    <div class="start-card">
+      <p id="denied-message">Camera is off, so AirHarp can’t see your hands.</p>
+      <button type="button" id="btn-retry-camera">Retry camera</button>
+      <button type="button" id="btn-denied-preset" class="quiet">Preset harp · touch</button>
+      <button type="button" id="btn-denied-demo" class="quiet">Demo</button>
+    </div>
+    <p class="build-stamp">AirHarp build 2026-12-22.2</p>
+  </section>
+
+  <!-- More sheet (collapsed secondary controls) -->
+  <section id="more-sheet" hidden aria-label="More controls">
+    <div class="sheet-row" role="group" aria-label="Scale">
+      <span class="sheet-label">Scale</span>
+      <div class="segmented" id="seg-scale">
+        <button type="button" data-value="majorPent" aria-pressed="true">Major pent</button>
+        <button type="button" data-value="minorPent" aria-pressed="false">Minor pent</button>
+        <button type="button" data-value="hirajoshi" aria-pressed="false">Hirajoshi</button>
+      </div>
+    </div>
+    <div class="sheet-row" role="group" aria-label="Instrument">
+      <span class="sheet-label">Instrument</span>
+      <div class="segmented" id="seg-instrument">
+        <button type="button" data-value="harp" aria-pressed="true">Harp</button>
+        <button type="button" data-value="koto" aria-pressed="false">Koto</button>
+        <button type="button" data-value="piano" aria-pressed="false">Soft piano</button>
+      </div>
+    </div>
+    <div class="sheet-row" role="group" aria-label="Theme">
+      <span class="sheet-label">Theme</span>
+      <div class="segmented" id="seg-theme">
+        <button type="button" data-value="videoGreen" aria-pressed="true"><span class="swatch swatch-green" aria-hidden="true"></span>Video green</button>
+        <button type="button" data-value="sunset" aria-pressed="false"><span class="swatch swatch-sunset" aria-hidden="true"></span>Sunset</button>
+        <button type="button" data-value="ice" aria-pressed="false"><span class="swatch swatch-ice" aria-hidden="true"></span>Ice</button>
+      </div>
+    </div>
+    <div class="sheet-row" role="group" aria-label="Skeleton">
+      <span class="sheet-label">Skeleton</span>
+      <div class="segmented" id="seg-skeleton">
+        <button type="button" data-value="auto" aria-pressed="true">Auto</button>
+        <button type="button" data-value="full" aria-pressed="false">Full</button>
+        <button type="button" data-value="off" aria-pressed="false">Off</button>
+      </div>
+    </div>
+    <div class="sheet-row">
+      <span class="sheet-label">Drone</span>
+      <button type="button" id="btn-drone" class="toggle" aria-pressed="false">Off</button>
+    </div>
+    <div class="sheet-row">
+      <span class="sheet-label">Touch mode</span>
+      <button type="button" id="btn-touch" class="toggle" aria-pressed="false">Off</button>
+    </div>
+    <div class="sheet-actions">
+      <button type="button" id="btn-demo" class="sheet-action">▶ Demo</button>
+      <button type="button" id="btn-flip" class="sheet-action">⇄ Flip camera</button>
+      <button type="button" id="btn-record" class="sheet-action" aria-pressed="false">● Record</button>
+      <button type="button" id="btn-beauty" class="sheet-action" aria-pressed="false">◉ Beauty</button>
+    </div>
+    <p class="build-stamp sheet-stamp">AirHarp build 2026-12-22.2</p>
+  </section>
+
+  <!-- Bottom bar: icon + label, nothing else -->
+  <nav id="control-bar" hidden aria-label="AirHarp controls">
+    <button type="button" id="btn-preset" class="bar-btn"><span class="bar-icon" aria-hidden="true">♬</span><span>Preset</span></button>
+    <button type="button" id="btn-clear" class="bar-btn"><span class="bar-icon" aria-hidden="true">✕</span><span>Clear</span></button>
+    <button type="button" id="btn-undo" class="bar-btn"><span class="bar-icon" aria-hidden="true">↩</span><span>Undo</span></button>
+    <button type="button" id="btn-mute" class="bar-btn" aria-pressed="false"><span class="bar-icon" id="mute-icon" aria-hidden="true">♪</span><span id="mute-label">Mute</span></button>
+    <button type="button" id="btn-exit-beauty" class="bar-btn accent" hidden><span class="bar-icon" aria-hidden="true">◉</span><span>Exit Beauty</span></button>
+    <button type="button" id="btn-more" class="bar-btn" aria-expanded="false" aria-controls="more-sheet"><span class="bar-icon" aria-hidden="true">···</span><span>More</span></button>
+  </nav>
+
+  <script type="module" src="js/main.js"></script>
+  <script>
+    if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+      addEventListener('load', () => {
+        navigator.serviceWorker.register('./sw.js').catch(() => { /* offline is best-effort */ });
+      });
+    }
+  </script>
+</body>
+</html>
