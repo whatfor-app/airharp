@@ -7,14 +7,15 @@ no signup, camera never leaves your device.
 
 👉 **Play it now:** https://whatfor-app.github.io/airharp/ — iPhone, Android, desktop. One link, no install needed.
 
-**AirHarp build 2026-12-22.3**
+**AirHarp build 2026-12-22.4**
 
 ## How to play
 
 1. Tap **Start** and allow the camera (or tap **Preset harp — no camera**).
 2. **Pinch both hands** (thumb to index finger), **pull apart**, **let go** — the string stays.
 3. **Pluck** by sweeping a fingertip through a string; sweep across many for a glissando.
-4. Pinch near a string's end to move/re-tune it; pinch-hold on a string to remove it; hold an open palm still to damp all sound.
+4. **Stretch** a string: pinch it in the middle with one hand and pull — it bends like a rubber band, pitch rises, let go and it snaps back with a pluck.
+5. Pinch near a string's end to move/re-tune it; pinch-hold still on a string to remove it; hold an open palm still to damp all sound.
 
 More, under **More**: scale (Major pent / Minor pent / Hirajoshi),
 instrument (Harp / Koto / Soft piano), theme (Video green / Sunset /
@@ -22,7 +23,8 @@ Ice), skeleton style, drone, touch mode, demo, flip camera, record,
 Beauty mode (hides all controls for clean clips).
 
 No camera? Touch plays fully: two touches = two pinches, drag through
-strings to pluck. On desktop, click-click or Shift-drag makes a string.
+strings to pluck, drag a string itself to stretch it. On desktop,
+click-click or Shift-drag makes a string.
 
 ## Hosting (GitHub Pages)
 

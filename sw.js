@@ -1,4 +1,4 @@
-// AirHarp service worker — build 2026-12-22.3
+// AirHarp service worker — build 2026-12-22.4
 // App shell: stale-while-revalidate. Pinned MediaPipe CDN/model: cache-first
 // (allowlist only). First load still needs network (~11.5 MB on the wire:
 // model 7.82 MB + WASM 3.50 MB gz + glue/bundle ~0.13 MB gz, measured
@@ -6,7 +6,7 @@
 // the SW does not control the very first page. After that, repeat visits
 // are cache-first / offline if the cache survives (best-effort on iOS).
 // VERSION + '-runtime' must equal MP_RUNTIME_CACHE in js/tracking.js.
-const VERSION = 'airharp-2026-12-22.3-mp1.5.0';
+const VERSION = 'airharp-2026-12-22.4-mp1.5.0';
 const SHELL_CACHE = `${VERSION}-shell`;
 const RUNTIME_CACHE = `${VERSION}-runtime`;
 
