@@ -16,12 +16,38 @@
 // Share/Save do NOT auto-hide: integrator hides on success, so a cancelled
 // share sheet leaves the bar up for retry. Discard auto-hides, then calls
 // onDiscard. Showing again replaces label + callbacks.
-export const BUILD_STAMP = 'AirHarp build 2026-12-22.2';
+export const BUILD_STAMP = 'AirHarp build 2026-12-22.3';
 export const PRESETS = ['fan', 'cross', 'rain'];
 export const SCALES_UI = ['majorPent', 'minorPent', 'hirajoshi'];
 export const INSTRUMENTS = ['harp', 'koto', 'piano'];
 export const THEMES = ['videoGreen', 'sunset', 'ice'];
 export const SKELETON_MODES = ['auto', 'full', 'off'];
+
+/**
+ * Persistent first-play guidance (build .3): guidance stays up until the
+ * first string exists — it never times out into a silent black stage.
+ * Pure so the exact screenshot scenario is unit-testable.
+ * Returns { text, retry } — retry=true shows the camera-retry button.
+ */
+export function guidanceFor({
+  mode = 'idle', started = false, firstStringDone = false,
+  landmarkerReady = false, handsPresent = 0, previewActive = false,
+  cameraStuck = false, busy = false, busyLabel = '',
+} = {}) {
+  if (!started || mode !== 'camera') return { text: null, retry: false };
+  if (cameraStuck) {
+    return { text: 'Camera is on but no picture — tap Retry camera', retry: true };
+  }
+  if (!landmarkerReady) {
+    return { text: busy && busyLabel ? busyLabel : 'Loading hands…', retry: false };
+  }
+  if (firstStringDone) return { text: null, retry: false };
+  if (previewActive) return { text: 'Pull apart · let go', retry: false };
+  if (handsPresent >= 2) {
+    return { text: 'Pinch both hands · pull apart · let go', retry: false };
+  }
+  return { text: 'Show both hands to the camera', retry: false };
+}
 
 const $ = (id) => document.getElementById(id);
 const fmtTime = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
@@ -30,7 +56,8 @@ export function createUI(callbacks = {}, options = {}) {
   const cb = (name, ...args) => { try { return callbacks[name]?.(...args); } catch (e) { console.error('[AirHarp ui]', name, e); } };
   const els = {
     stage: $('stage'), camera: $('camera'), canvas: $('stage-canvas'), frameGuide: $('frame-guide'),
-    hint: $('hint'), recPill: $('rec-pill'), recTime: $('rec-time'), recLabel: $('rec-label'),
+    hint: $('hint'), guidance: $('guidance'), busyPill: $('busy-pill'),
+    cameraRetry: $('camera-retry'), recPill: $('rec-pill'), recTime: $('rec-time'), recLabel: $('rec-label'),
     countdown: $('countdown'), countdownNum: $('countdown-num'),
     presetChips: $('preset-chips'), installHint: $('install-hint'), installText: $('install-text'),
     btnInstall: $('btn-install'), btnInstallDismiss: $('btn-install-dismiss'),
@@ -39,6 +66,7 @@ export function createUI(callbacks = {}, options = {}) {
     btnClipDiscard: $('btn-clip-discard'),
     beautyExit: $('beauty-exit'), beautyToast: $('beauty-toast'),
     startOverlay: $('start-overlay'), btnStart: $('btn-start'), btnPresetNoCamera: $('btn-preset-nocamera'),
+    preparingLine: $('preparing-line'),
     deniedPanel: $('denied-panel'), deniedMessage: $('denied-message'),
     btnRetryCamera: $('btn-retry-camera'), btnDeniedPreset: $('btn-denied-preset'), btnDeniedDemo: $('btn-denied-demo'),
     moreSheet: $('more-sheet'), segScale: $('seg-scale'), segInstrument: $('seg-instrument'),
@@ -56,8 +84,10 @@ export function createUI(callbacks = {}, options = {}) {
     beauty: false, moreOpen: false, preset: 'fan', scale: 'majorPent',
     instrument: 'harp', theme: 'videoGreen', skeleton: 'auto',
     drone: false, touchMode: false, mirrored: true, clipReview: false,
+    installBlocked: true, // until first string: never compete with guidance
     ...options.initialState,
   };
+  let guidanceText = null;
   let hintTimer = 0, chipsTimer = 0, beautyToastTimer = 0, peekTimer = 0, recTimer = 0, recStartedAt = 0;
   let deferredInstall = null;
   let installWanted = false, installOpts = {}; // requested vs actually shown (gated)
@@ -92,6 +122,12 @@ export function createUI(callbacks = {}, options = {}) {
     els.controlBar.hidden = !state.started;
     els.btnStart.disabled = state.busy;
     els.btnStart.textContent = state.busy ? state.busyLabel : 'Start';
+    // Busy must stay visible after the Start overlay hides (build .2 bug:
+    // "Loading hands…" only painted on the hidden Start button).
+    if (els.busyPill) {
+      els.busyPill.hidden = !(state.busy && state.started && !guidanceText);
+      els.busyPill.textContent = state.busyLabel;
+    }
     els.btnMute.setAttribute('aria-pressed', String(state.muted));
     els.muteIcon.textContent = state.muted ? '∅' : '♪';
     els.muteLabel.textContent = state.muted ? 'Unmute' : 'Mute';
@@ -209,7 +245,8 @@ export function createUI(callbacks = {}, options = {}) {
   // --- install hint (gated: never under Start/denied, More sheet, Beauty,
   // recording/framing/countdown, preset chips or clip review — QA F7) -----
   function installGateOpen() {
-    return state.started && !state.denied && !state.moreOpen && !state.beauty &&
+    return state.started && !state.installBlocked && !state.denied &&
+      !state.moreOpen && !state.beauty &&
       !state.recording && !state.framing && !state.clipReview &&
       els.countdown.hidden && els.presetChips.hidden;
   }
@@ -261,6 +298,26 @@ export function createUI(callbacks = {}, options = {}) {
       if (!store.get('airharp.installDismissed')) setInstall();
     }, options.installDelayMs ?? 4000);
   }
+
+  // --- persistent guidance + camera retry (build .3) ---------------------
+  function setGuidance(text) {
+    if (text === guidanceText) return;
+    guidanceText = text || null;
+    if (!els.guidance) return;
+    els.guidance.hidden = !guidanceText;
+    if (guidanceText) els.guidance.textContent = guidanceText;
+    paint(); // busy pill yields to guidance (no duplicated label)
+  }
+  // Background model preload (.3 startup): subtle line on the Start
+  // screen only while the download is actually running. Never disables
+  // Start — tapping joins the in-flight load.
+  function setPreparing(on) {
+    if (els.preparingLine) els.preparingLine.hidden = !on;
+  }
+  function setCameraRetryVisible(on) {
+    if (els.cameraRetry) els.cameraRetry.hidden = !on;
+  }
+  els.cameraRetry?.addEventListener('click', () => cb('onCameraRetry'));
 
   // --- clip review -------------------------------------------------------
   function showClipReview({ label, onShare, onSave, onDiscard } = {}) {
@@ -319,6 +376,7 @@ export function createUI(callbacks = {}, options = {}) {
     setMuted(muted) { state.muted = !!muted; paint(); },
     setRecording,
     setHint, clearHint: () => setHint(null), toast: setHint,
+    setGuidance, setCameraRetryVisible, setPreparing,
     showDenied(message) {
       state.denied = true; state.started = false; state.busy = false;
       if (message) els.deniedMessage.textContent = message;

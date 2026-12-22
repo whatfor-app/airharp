@@ -459,6 +459,39 @@ export function generateImpulseResponse(opts = {}) {
 /* AudioEngine (WebAudio, lazily initialised)                          */
 /* ------------------------------------------------------------------ */
 
+/**
+ * iOS silent-switch fix (build .3, "no sound" on Subhankar's iPhone):
+ * WebAudio alone gets the ambient audio session, which the Ring/Silent
+ * switch mutes while ctx.state still reads 'running'. Safari 16.4+
+ * supports navigator.audioSession; type 'playback' moves WebAudio to the
+ * media channel. Guarded no-op elsewhere. NOTE: 'playback' is output-only
+ * and WebKit rejects *audio* capture while it is held — AirHarp captures
+ * video only (audio:false), and main.js still releases it before every
+ * getUserMedia and re-claims after, so the working camera path is safe.
+ */
+export function claimPlaybackSession(nav = globalThis.navigator) {
+  try {
+    if (nav && 'audioSession' in nav && nav.audioSession) {
+      nav.audioSession.type = 'playback';
+      return nav.audioSession.type === 'playback';
+    }
+  } catch { /* older Safari / non-iOS: silent-element fallback covers */ }
+  return false;
+}
+export function releaseAudioSession(nav = globalThis.navigator) {
+  try {
+    if (nav && 'audioSession' in nav && nav.audioSession) {
+      nav.audioSession.type = 'auto';
+      return true;
+    }
+  } catch { /* noop */ }
+  return false;
+}
+export function audioSessionSupported(nav = globalThis.navigator) {
+  try { return !!(nav && 'audioSession' in nav && nav.audioSession); }
+  catch { return false; }
+}
+
 const MAX_VOICES = 24;
 const MAX_CACHED_BUFFERS = 64;
 const PREVIEW_GAIN = 0.055; // soft gliss, well under a pluck
@@ -498,6 +531,7 @@ export class AudioEngine {
     this._prewarmGeneration = 0;
     this._wasRunningBeforeHidden = false;
     this._onVisibility = null;
+    this._sessionClaimed = false;
   }
 
   /* --- state --- */
@@ -516,6 +550,15 @@ export class AudioEngine {
   get activeVoiceCount() { return this._voices.size; }
   /** The AudioContext, or null before ensure(). For integrator escape hatches. */
   get context() { return this._ctx; }
+  get sessionClaimed() { return this._sessionClaimed; }
+  claimPlaybackSession() {
+    this._sessionClaimed = claimPlaybackSession();
+    return this._sessionClaimed;
+  }
+  releaseAudioSession() {
+    this._sessionClaimed = false;
+    return releaseAudioSession();
+  }
 
   setScale(scaleName) {
     if (SCALE_NAMES.includes(scaleName) && scaleName !== this._scale) {
@@ -553,7 +596,11 @@ export class AudioEngine {
    * Resolves true if audio is running, false if WebAudio is unavailable
    * (e.g. Node) or resume was rejected — never throws.
    */
-  async ensure() {
+  async ensure(opts = {}) {
+    // Claim playback session synchronously in the gesture, before the
+    // context exists. main.js passes claimSession:false on the Start tap
+    // and claims after the camera is acquired instead.
+    if (opts.claimSession !== false) this.claimPlaybackSession();
     if (!this._ctx) {
       const AC = typeof globalThis !== 'undefined'
         ? (globalThis.AudioContext || globalThis.webkitAudioContext)
@@ -575,10 +622,11 @@ export class AudioEngine {
   }
 
   /** Alias for ensure() — call from the Start tap. */
-  unlock() { return this.ensure(); }
+  unlock(opts) { return this.ensure(opts); }
 
   /** Resume after interruption/suspension. No-op before ensure(). */
   async resume() {
+    if (!this._sessionClaimed) this.claimPlaybackSession();
     if (!this._ctx) return false;
     if (this._ctx.state !== 'running') {
       try { await this._ctx.resume(); } catch { return false; }

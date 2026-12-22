@@ -41,6 +41,115 @@ export const MP_WASM_URL =
 export const MODEL_URL =
   'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
 
+/**
+ * Runtime cache shared with sw.js: VERSION + '-runtime' there must equal
+ * this. The page warms it after a successful load because the SW does not
+ * control the very first page load, so first-load model/WASM fetches can
+ * bypass the SW fetch handler entirely (startup-speed fix, build .3).
+ */
+export const MP_RUNTIME_CACHE = 'airharp-2026-12-22.3-runtime';
+
+/** Same allowlist as sw.js RUNTIME_ALLOW (SW cannot import this module). */
+export const MP_RUNTIME_ALLOW = Object.freeze([
+  /^https:\/\/cdn\.jsdelivr\.net\/npm\/@mediapipe\/tasks-vision@1\.5\.0\//,
+  /^https:\/\/unpkg\.com\/@mediapipe\/tasks-vision@1\.5\.0\//,
+  /^https:\/\/storage\.googleapis\.com\/mediapipe-models\/hand_landmarker\//,
+]);
+
+export function isRuntimeUrl(url) {
+  const href = typeof url === 'string' ? url : url?.href;
+  return typeof href === 'string' && MP_RUNTIME_ALLOW.some((re) => re.test(href));
+}
+
+/**
+ * Background-preload gate (pure): never burn ~11.5 MB on a metered /
+ * data-saver / very slow connection without a tap. Unknown connection
+ * (Safari has no navigator.connection) preloads — first-load speed is
+ * the point, and the Start screen says a download is happening.
+ */
+export function shouldPreloadModel(connection) {
+  if (!connection) return true;
+  if (connection.saveData) return false;
+  const type = String(connection.effectiveType || '').toLowerCase();
+  if (type === 'slow-2g' || type === '2g') return false;
+  return true;
+}
+
+/**
+ * Single shared model load: background preload and the Start tap join the
+ * SAME promise (never two downloads / two landmarker instances). Success
+ * caches the handle for reuse; failure clears the promise so the next
+ * tap retries fresh. onState: 'idle'|'loading'|'ready'|'failed'.
+ */
+export function createModelLoader(loadFn, { onState } = {}) {
+  let state = 'idle';
+  let promise = null;
+  let handle = null;
+  const setState = (next) => { state = next; try { onState?.(next); } catch { /* UI only */ } };
+  return {
+    get state() { return state; },
+    get handle() { return handle; },
+    ensure() {
+      if (handle) return Promise.resolve(handle);
+      if (promise) return promise; // join in-flight preload
+      setState('loading');
+      let started;
+      try { started = Promise.resolve(loadFn()); }
+      catch (err) { started = Promise.reject(err); }
+      promise = started
+        .then((loaded) => {
+          handle = loaded;
+          promise = null;
+          setState('ready');
+          return loaded;
+        }, (err) => {
+          promise = null; // retry fresh on next ensure()
+          setState('failed');
+          throw err;
+        });
+      return promise;
+    },
+  };
+}
+
+/**
+ * Warm the SW runtime cache from the page after a successful load.
+ * Warms the exact runtime URLs this page actually fetched (performance
+ * entries — covers whichever WASM variant FilesetResolver chose, never
+ * downloads an unused variant), plus bundle+model unconditionally.
+ * Already-cached entries are skipped without a fetch; everything is
+ * best-effort and guarded (no Cache Storage -> no-op).
+ */
+export async function warmRuntimeCache({
+  caches: cacheStorage = globalThis.caches,
+  fetchFn = (...args) => fetch(...args),
+  performanceEntries = null,
+  cacheName = MP_RUNTIME_CACHE,
+} = {}) {
+  const result = { warmed: [], skipped: [], failed: [] };
+  if (!cacheStorage?.open) return result;
+  const urls = new Set([MP_BUNDLE_URL, MODEL_URL]);
+  const entries = performanceEntries
+    ?? globalThis.performance?.getEntriesByType?.('resource')
+    ?? [];
+  for (const entry of entries) {
+    const name = typeof entry === 'string' ? entry : entry?.name;
+    if (name && isRuntimeUrl(name)) urls.add(name);
+  }
+  let cache;
+  try { cache = await cacheStorage.open(cacheName); } catch { return result; }
+  await Promise.all([...urls].map(async (url) => {
+    try {
+      if (await cache.match(url)) { result.skipped.push(url); return; }
+      const res = await fetchFn(url, { mode: 'cors', credentials: 'omit' });
+      if (!res?.ok) { result.failed.push(url); return; }
+      await cache.put(url, res.clone ? res.clone() : res);
+      result.warmed.push(url);
+    } catch { result.failed.push(url); }
+  }));
+  return result;
+}
+
 /** Landmarker confidences per research/piece-tracking.md §8 (defaults 0.5). */
 export const LANDMARKER_CONFIDENCES = Object.freeze({
   minHandDetectionConfidence: 0.4,
@@ -410,6 +519,49 @@ export function dedupeDetections(detections) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Timeouts + video playback robustness (build .3 device bug)          */
+/* ------------------------------------------------------------------ */
+
+/** Race a promise against a deadline; rejects with a TimeoutError. */
+export function withTimeout(promise, ms, label = 'operation') {
+  if (!(ms > 0)) return Promise.resolve(promise);
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      const err = new Error(`${label} timed out after ${ms}ms`);
+      err.name = 'TimeoutError';
+      reject(err);
+    }, ms);
+  });
+  return Promise.race([Promise.resolve(promise), timeout])
+    .finally(() => clearTimeout(timer));
+}
+
+/**
+ * Make sure the camera <video> is actually playing. iOS Safari can reject
+ * or silently ignore the first play() (called while the Start overlay
+ * still covers the video, before loadedmetadata) while the track stays
+ * live — green camera dot, black stage, no error anywhere (Subhankar's
+ * 2026-12-22 screenshot). Never swallow that: callers retry this on
+ * loadedmetadata/canplay, on stage tap, and from the watchdog.
+ * Returns true if play() resolved (or was already playing).
+ */
+export async function ensureVideoPlaying(videoEl) {
+  if (!videoEl || !videoEl.srcObject) return false;
+  videoEl.muted = true;
+  videoEl.playsInline = true;
+  videoEl.setAttribute?.('playsinline', '');
+  videoEl.setAttribute?.('muted', '');
+  if (videoEl.paused === false && (videoEl.readyState ?? 0) >= 2) return true;
+  try {
+    await withTimeout(videoEl.play?.(), 1500, 'video.play()');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/* ------------------------------------------------------------------ */
 /* MediaPipe loading                                                   */
 /* ------------------------------------------------------------------ */
 
@@ -443,7 +595,6 @@ export async function loadHandLandmarker(opts = {}) {
   const wasmUrl = opts.wasmUrl ?? MP_WASM_URL;
   const modelUrl = opts.modelUrl ?? MODEL_URL;
   const importModule = opts.importModule ?? ((url) => import(/* @vite-ignore */ url));
-
   const mod = await importModule(bundleUrl);
   const { FilesetResolver, HandLandmarker } = mod;
   if (!FilesetResolver || !HandLandmarker) {
@@ -564,7 +715,15 @@ export async function startCamera(videoEl, opts = {}) {
   if (opts.mirrorStyle !== false && videoEl.style) {
     videoEl.style.transform = mirrored ? 'scaleX(-1)' : '';
   }
-  try { await videoEl.play?.(); } catch { /* autoplay attr + user tap usually covers it */ }
+  // iOS: first play() can reject/stall while the Start overlay covers the
+  // video or before metadata arrives — retry when frames can actually
+  // show, and never let a hung play() block camera start.
+  if (videoEl.addEventListener) {
+    const retry = () => { void ensureVideoPlaying(videoEl); };
+    videoEl.addEventListener('loadedmetadata', retry, { once: true });
+    videoEl.addEventListener('canplay', retry, { once: true });
+  }
+  await ensureVideoPlaying(videoEl);
 
   return {
     stream,

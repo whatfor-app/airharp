@@ -20,9 +20,11 @@ import {
 import { checkFingertipCrossing } from './gesture.js';
 import { StringModel, lengthNorm, tensionFromLength, MIN_STRING_LENGTH_NORM } from './strings.js';
 import { InteractionController } from './interaction.js';
-import { HandTracker, loadHandLandmarker, startCamera, flipCamera, stopCamera } from './tracking.js';
+import { HandTracker, loadHandLandmarker, startCamera, flipCamera, stopCamera,
+  ensureVideoPlaying, withTimeout, createModelLoader, shouldPreloadModel,
+  warmRuntimeCache } from './tracking.js';
 import { renderScene, ParticlePool, TrailBuffer } from './render.js';
-import { createUI } from './ui.js';
+import { createUI, guidanceFor } from './ui.js';
 import { applyPreset, isPresetName, isEntranceComplete, noteForString } from './presets.js';
 import { TouchController } from './touch.js';
 import { DemoPlayer } from './demo.js';
@@ -84,7 +86,24 @@ const S = {
   demoPrevPoint: null,
   touchPointers: [],
   pendingClip: null,
+  firstStringDone: false, // guidance + install hint gate on this (.3)
+  cameraStuck: false,
 };
+
+function markFirstString() {
+  if (S.firstStringDone) return;
+  S.firstStringDone = true;
+  try { ui.setState({ installBlocked: false }); } catch { /* ui not built yet */ }
+  // One-time silent-switch hint (.3): his .2 "no sound" was the switch.
+  // Stored, shown once ever, never nagging.
+  setTimeout(() => {
+    try {
+      if (localStorage.getItem('airharp.soundHintShown')) return;
+      localStorage.setItem('airharp.soundHintShown', '1');
+      ui.setHint('No sound? Check silent switch + volume', { timeout: 7000 });
+    } catch { /* private mode: skip hint */ }
+  }, 1400);
+}
 
 const audio = new AudioEngine({ scale: S.scale, instrument: S.instrument });
 const model = new StringModel();
@@ -154,6 +173,7 @@ function pluckString(str, velocity, atT, now, point, { dir = 1, hand = null } = 
 // the InteractionController and arrives via onAnchor).
 function anchorString(a, b, now, { velocity = 0.65, source = 'user', pushUndo = true } = {}) {
   const str = model.add(a, b, now, { source });
+  if (str && source !== 'demo') markFirstString();
   if (!str) return null;
   if (pushUndo) pushUndoSingle();
   soundAnchor(str, velocity, now);
@@ -207,6 +227,7 @@ function applyPresetFlow(name, now, { pushUndo: doUndo = true, hint = true } = {
   touch.cancel('escape');
   if (doUndo) pushUndoBatch();
   const strings = applyPreset(model, name, { aspect: aspect(), now, reducedMotion });
+  if (strings.length) markFirstString();
   S.entranceQueue = S.entranceQueue.filter((e) => model.get(e.string));
   for (const str of strings) {
     refreshNoteName(str);
@@ -264,6 +285,7 @@ const controller = new InteractionController({
       audio.stopPreview();
     },
     onAnchor({ string, velocity, now }) {
+      markFirstString();
       pushUndoSingle();
       soundAnchor(string, velocity ?? 0.65, now);
     },
@@ -418,6 +440,7 @@ const demo = new DemoPlayer({
 }, { reducedMotion }); // demo.js wraps rAF itself (F6) — default path is the tested path
 
 function startDemoMode() {
+  cancelPendingPreload(); // no-camera choice: don't start the download
   bumpModeGeneration(); // invalidate any in-flight camera/model start
   S.preDemoMode = S.mode;
   stopCameraMode();
@@ -468,6 +491,67 @@ let landmarkerHandle = null; // {landmarker, delegate, fallbackToCpu}
 let startingGeneration = -1; // generation owning the in-flight start
 let queuedCameraStartGeneration = -1; // newer camera intent waiting on it
 
+// ONE shared model load (.3 startup-speed): background preload on the
+// Start screen and the Start tap join the same promise — the tap never
+// restarts the ~11.5 MB download, and there is never a second
+// landmarker instance to leak. Success is kept for reuse across mode
+// switches / camera denial (retry is instant); failure clears so the
+// next tap retries fresh.
+let runtimeCacheWarmed = false;
+const modelLoader = createModelLoader(() => loadHandLandmarker(), {
+  onState(state) {
+    // Honest progress: only on the Start screen, only while actually
+    // downloading. Start stays tappable throughout (tap joins the load).
+    try { ui.setPreparing(state === 'loading' && S.mode === 'idle' && !S.started); }
+    catch { /* ui not built yet (preload is scheduled after boot) */ }
+  },
+});
+function ensureModelLoad() {
+  const promise = modelLoader.ensure();
+  promise.then((handle) => {
+    landmarkerHandle = handle;
+    ui.setPreparing(false);
+    if (!runtimeCacheWarmed) {
+      runtimeCacheWarmed = true;
+      // First load may have bypassed the SW (not controlling yet):
+      // warm its runtime cache from the page so visit two is cache-first.
+      void warmRuntimeCache().catch(() => { /* best-effort */ });
+    }
+  }, () => { ui.setPreparing(false); });
+  return promise;
+}
+
+// Background preload scheduling: idle after first paint, Start screen
+// only. Choosing preset/demo before it fires cancels it (no-camera
+// means no 11.5 MB download); if it is already downloading when preset
+// is chosen it continues quietly — there is no abort for the MediaPipe
+// import/fetch, and finishing makes a later Flip-to-camera instant.
+// Preset/touch entry itself never waits on it.
+let preloadIdleId = null;
+let preloadTimerId = null;
+function cancelPendingPreload() {
+  if (preloadIdleId != null && typeof cancelIdleCallback === 'function') {
+    cancelIdleCallback(preloadIdleId);
+  }
+  if (preloadTimerId != null) clearTimeout(preloadTimerId);
+  preloadIdleId = null;
+  preloadTimerId = null;
+}
+function scheduleModelPreload() {
+  if (S.mode !== 'idle' || S.started) return;
+  if (!shouldPreloadModel(navigator.connection)) return; // data-saver / 2g
+  const begin = () => {
+    preloadIdleId = null; preloadTimerId = null;
+    if (S.mode !== 'idle' || S.started) return; // user already chose
+    ensureModelLoad().catch(() => { /* tap retries + touch fallback */ });
+  };
+  if (typeof requestIdleCallback === 'function') {
+    preloadIdleId = requestIdleCallback(begin, { timeout: 1500 });
+  } else {
+    preloadTimerId = setTimeout(begin, 350); // Safari: after first paint
+  }
+}
+
 function stopCameraMode() {
   if (S.cameraOn || videoEl.srcObject) {
     stopCamera(videoEl);
@@ -475,22 +559,7 @@ function stopCameraMode() {
   }
   S.hands = [];
   S.renderHands = [];
-}
-
-function closeLandmarkerHandle(handle) {
-  try { handle?.landmarker?.close?.(); } catch { /* already gone */ }
-}
-
-// A model load that outlives its camera flow must not leak (WASM/GPU):
-// keep it for the next camera entry, or close it when told to (camera
-// denied — retry loads fresh) / when another handle already won.
-function settleModelPromise(modelPromise, hadHandle, { close = false } = {}) {
-  if (hadHandle) return;
-  modelPromise.then((handle) => {
-    if (!handle || handle === landmarkerHandle) return;
-    if (close || landmarkerHandle) closeLandmarkerHandle(handle);
-    else landmarkerHandle = handle;
-  }, () => {});
+  S.cameraStuck = false;
 }
 
 function endCameraFlow() {
@@ -517,12 +586,13 @@ async function startCameraFlow() {
   S.starting = true;
   ui.setBusy(true, 'Starting…');
   // Camera + model in parallel; audio was unlocked synchronously in
-  // the tap handler before we got here.
-  const hadHandle = Boolean(landmarkerHandle);
+  // the tap handler before we got here. ensureModelLoad() joins the
+  // background preload if one is already downloading (.3 startup).
+  cancelPendingPreload();
+  ui.setPreparing(false);
+  audio.releaseAudioSession(); // never hold playback across getUserMedia
   const cameraPromise = startCamera(videoEl, { facing: S.facing });
-  const modelPromise = hadHandle
-    ? Promise.resolve(landmarkerHandle)
-    : loadHandLandmarker();
+  const modelPromise = ensureModelLoad();
   // Avoid unhandled rejection if one fails first.
   cameraPromise.catch(() => {});
   modelPromise.catch(() => {});
@@ -531,9 +601,8 @@ async function startCameraFlow() {
   try {
     cameraResult = await cameraPromise;
   } catch (err) {
-    // Close the (possibly still-loading) landmarker: discarding it
-    // unclosed leaks WASM/GPU and retry would load a second one.
-    settleModelPromise(modelPromise, hadHandle, { close: true });
+    // Shared load keeps running / stays cached: Retry camera reuses it
+    // instead of re-downloading (single instance, nothing to leak).
     if (!stale()) {
       const denied = err?.name === 'NotAllowedError' || err?.name === 'SecurityError';
       ui.showDenied(denied
@@ -547,11 +616,12 @@ async function startCameraFlow() {
     // Mode switch mid-start wins: release the just-acquired stream and
     // touch neither mode nor UI. Model is kept for a later entry.
     stopCameraMode();
-    settleModelPromise(modelPromise, hadHandle);
     endCameraFlow();
     return;
   }
   S.cameraOn = true;
+  audio.claimPlaybackSession(); // silent-switch-proof from here on
+  void audio.unlock();
   S.facing = cameraResult.facing;
   S.mirrored = cameraResult.mirrored;
   ui.setState({ mirrored: S.mirrored });
@@ -566,14 +636,18 @@ async function startCameraFlow() {
   ui.setStarted(true);
   ui.hideDenied();
   syncTouchMode();
+  void ensureVideoPlaying(videoEl); // overlay just hid: iOS play() retry
   ui.setBusy(true, 'Loading hands…');
-  ui.setHint('Pinch both hands · pull apart · let go · pluck', { timeout: 4200 });
+  // No expiring hint: persistent guidance (frame loop) owns first play.
 
   let handle;
   try {
-    handle = await modelPromise;
+    // Overall deadline: a hung CDN/WASM/GPU load must fall back to touch
+    // with a clear hint, never sit on a silent stage (.3).
+    handle = await withTimeout(modelPromise, 30000, 'Hand model load');
   } catch (err) {
-    // CDN/model failure: never a dead end — touch + preset fallback.
+    // Late load is kept by the shared loader for reuse. CDN/model
+    // failure: never a dead end — touch + preset fallback.
     console.warn('[AirHarp] hand model failed to load', err);
     if (stale()) {
       if (S.mode !== 'camera') stopCameraMode();
@@ -815,6 +889,7 @@ function onRecordToggle() {
 /* ------------------------------------------------------------------ */
 
 function enterTouchMode({ preset = null } = {}) {
+  cancelPendingPreload(); // preset stays instant; no download started
   bumpModeGeneration(); // invalidate any in-flight camera/model start
   if (S.mode === 'demo') demo.interrupt();
   stopCameraMode(); // no-camera entry: no stream left running
@@ -831,7 +906,9 @@ function enterTouchMode({ preset = null } = {}) {
 const ui = createUI({
   onStart() {
     // Synchronous unlock inside the tap, BEFORE any await (iOS).
-    audio.unlock();
+    // Session claim waits until the camera is acquired (playback session
+    // vs capture); startCameraFlow claims it right after.
+    audio.unlock({ claimSession: false });
     startCameraFlow();
   },
   onPresetNoCamera() {
@@ -924,16 +1001,20 @@ const ui = createUI({
     controller.cancel('flip', performance.now());
     const applyCamera = (result) => {
       S.cameraOn = true;
+      audio.claimPlaybackSession();
+      void audio.unlock();
       S.facing = result.facing;
       S.mirrored = result.mirrored;
       ui.setState({ mirrored: S.mirrored });
       tracker.setFacing(S.facing);
       tracker.setMirrored(S.mirrored);
       tracker.reset();
+          void ensureVideoPlaying(videoEl);
       palmDetectors.forEach((d) => d.reset());
       perf.resetWarmup(performance.now());
     };
     try {
+      audio.releaseAudioSession();
       // flipCamera stops the old stream before acquiring the new one.
       const result = await flipCamera(videoEl, S.facing);
       if (gen !== S.modeGeneration || S.mode !== 'camera') {
@@ -951,6 +1032,7 @@ const ui = createUI({
       // Old stream was stopped first, so restore the previous camera
       // rather than dead-ending on a black stage.
       try {
+        audio.releaseAudioSession();
         const restored = await startCamera(videoEl, { facing: S.facing });
         if (gen !== S.modeGeneration || S.mode !== 'camera') { stopCameraMode(); return; }
         applyCamera(restored);
@@ -965,9 +1047,16 @@ const ui = createUI({
   onRecord() { onRecordToggle(); },
   onBeauty(on) { S.beauty = on; },
   onRetryCamera() {
-    audio.unlock();
+    audio.unlock({ claimSession: false });
     ui.hideDenied();
     startCameraFlow();
+  },
+  async onCameraRetry() {
+    audio.unlock({ claimSession: false });
+    const playing = await ensureVideoPlaying(videoEl);
+    if (!playing || videoEl.paused || (videoEl.readyState ?? 0) < 2) {
+      startCameraFlow(); // re-acquire through the proven start path
+    }
   },
 });
 
@@ -998,7 +1087,13 @@ function resizeCanvas() {
 }
 addEventListener('resize', resizeCanvas);
 addEventListener('orientationchange', () => setTimeout(resizeCanvas, 60));
-videoEl.addEventListener('loadedmetadata', resizeCanvas);
+videoEl.addEventListener('loadedmetadata', () => {
+  resizeCanvas();
+  if (S.cameraOn) void ensureVideoPlaying(videoEl);
+});
+videoEl.addEventListener('canplay', () => {
+  if (S.cameraOn) void ensureVideoPlaying(videoEl);
+});
 
 /* ------------------------------------------------------------------ */
 /* Hand frame processing                                               */
@@ -1093,7 +1188,7 @@ function processHands(result, now) {
     if (S.onePinchSince === null) { S.onePinchSince = now; S.onePinchHintShown = false; }
     else if (!S.onePinchHintShown && now - S.onePinchSince > 900) {
       S.onePinchHintShown = true;
-      ui.setHint('Pinch with both hands, then pull apart', { timeout: 2600, dim: true });
+      // guidanceFor() already says pinch both hands — no duplicate toast.
     }
   } else {
     S.onePinchSince = null;
@@ -1111,6 +1206,26 @@ if (DEBUG) {
     + 'font:12px/1.5 monospace;color:#9f9;background:rgba(0,0,0,.55);'
     + 'padding:6px 9px;border-radius:8px;pointer-events:none;white-space:pre';
   document.body.append(debugEl);
+}
+
+/* ------------------------------------------------------------------ */
+/* Camera watchdog + persistent guidance (build .3)                    */
+/* ------------------------------------------------------------------ */
+
+function updateGuidance() {
+  const g = guidanceFor({
+    mode: S.mode,
+    started: S.started,
+    firstStringDone: S.firstStringDone,
+    landmarkerReady: S.landmarkerReady,
+    handsPresent: S.hands.filter((h) => h.present).length,
+    previewActive: !!S.preview,
+    cameraStuck: S.cameraStuck,
+    busy: S.starting,
+    busyLabel: 'Loading hands…',
+  });
+  ui.setGuidance(g.text);
+  ui.setCameraRetryVisible(g.retry);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1132,6 +1247,7 @@ function frame(now) {
   if (dtMs > 0 && dtMs < 250) fpsEma += (1000 / dtMs - fpsEma) * 0.05;
 
   resizeCanvas();
+  updateGuidance();
   model.prune(now);
   processEntranceQueue(now);
   S.damp *= Math.exp(-Math.max(0, dtMs) / 420);
@@ -1187,10 +1303,7 @@ function frame(now) {
       S.elegance += (S.confidence - S.elegance) * Math.min(1, dtMs / 1400);
     } else {
       S.elegance *= Math.exp(-Math.max(0, dtMs) / 900);
-      if (S.started && !S.noHandsHintShown && now - S.lastHandsAt > 5000 && S.lastHandsAt > 0) {
-        S.noHandsHintShown = true;
-        ui.setHint('Show both hands to the camera', { timeout: 3200, dim: true });
-      }
+      // Persistent guidance covers no-hands; no dim one-shot hint.
     }
   } else if (S.mode === 'demo') {
     handsPresent = true; // demo frames count for quality sampling
@@ -1288,6 +1401,7 @@ document.addEventListener('visibilitychange', () => {
     lastFrameAt = null;
     perf.resetWarmup(performance.now());
     audio.resume();
+    if (S.cameraOn) void ensureVideoPlaying(videoEl);
     if (S.pendingClip) {
       const clip = S.pendingClip;
       S.pendingClip = null;
@@ -1305,8 +1419,9 @@ document.addEventListener('visibilitychange', () => {
 // suspended/interrupted context (iOS).
 document.addEventListener('pointerdown', (e) => {
   const onStage = e.target === canvas || e.target === videoEl;
-  if (onStage && S.mode !== 'idle') audio.unlock();
-  else if (audio.isReady && audio.state !== 'running') audio.resume();
+  if (onStage && S.mode === 'camera' && S.cameraOn) void ensureVideoPlaying(videoEl);
+  // EVERY tap (stage or controls) unlocks/resumes audio.
+  if (S.mode !== 'idle' || onStage) void audio.unlock();
 }, true);
 
 /* ------------------------------------------------------------------ */
@@ -1318,6 +1433,11 @@ syncTouchMode();
 startLoop();
 
 const presetParam = params.get('preset');
+// Background-preload the hand model behind the Start screen so the tap
+// joins a download already in flight instead of starting it (.3).
+if (params.get('demo') !== '1' && !(presetParam && isPresetName(presetParam))) {
+  scheduleModelPreload();
+}
 if (params.get('demo') === '1') {
   // No camera, no permission. Audio stays locked until first tap
   // (autoplay policy) — visuals run regardless.
