@@ -7,7 +7,7 @@ no signup, camera never leaves your device.
 
 👉 **Play it now:** https://whatfor-app.github.io/airharp/ — iPhone, Android, desktop. One link, no install needed.
 
-**AirHarp build 2026-12-22.2**
+**AirHarp build 2026-12-22.3**
 
 ## How to play
 
@@ -40,10 +40,14 @@ HTTPS is required for camera, recording and the service worker —
 GitHub Pages provides it. For local testing, `python3 -m http.server`
 on `localhost` also counts as a secure context.
 
-First load downloads the hand-tracking model + WASM (~18–20 MB) from a
-CDN; the service worker caches the app shell and, where the browser
-allows, the pinned model files, so later loads can work offline
-(best-effort — iOS may evict caches).
+First load downloads the hand-tracking model + WASM (~11.5 MB on the
+wire: 7.8 MB model + 3.5 MB gzipped WASM + glue) from a CDN. The
+download starts in the background behind the Start screen ("Preparing
+hands…") unless your browser reports data-saver / a very slow
+connection, and tapping Start joins it rather than restarting it. The
+service worker caches the app shell and the pinned model files, so
+later loads are fast and can work offline (best-effort — iOS may
+evict caches).
 
 ## Browser support (honest)
 

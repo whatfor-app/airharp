@@ -1,8 +1,12 @@
-// AirHarp service worker — build 2026-12-22.2
+// AirHarp service worker — build 2026-12-22.3
 // App shell: stale-while-revalidate. Pinned MediaPipe CDN/model: cache-first
-// (allowlist only). First load still needs network (~20 MB model+WASM);
-// after that, offline works if the cache survives (best-effort on iOS).
-const VERSION = 'airharp-2026-12-22.2-mp1.5.0';
+// (allowlist only). First load still needs network (~11.5 MB on the wire:
+// model 7.82 MB + WASM 3.50 MB gz + glue/bundle ~0.13 MB gz, measured
+// 2026-12-22); the page also warms this runtime cache after load because
+// the SW does not control the very first page. After that, repeat visits
+// are cache-first / offline if the cache survives (best-effort on iOS).
+// VERSION + '-runtime' must equal MP_RUNTIME_CACHE in js/tracking.js.
+const VERSION = 'airharp-2026-12-22.3-mp1.5.0';
 const SHELL_CACHE = `${VERSION}-shell`;
 const RUNTIME_CACHE = `${VERSION}-runtime`;
 
@@ -53,7 +57,13 @@ self.addEventListener('fetch', (e) => {
       const hit = await cache.match(request);
       if (hit) return hit;
       const res = await fetch(request);
-      if (res.ok) cache.put(request, res.clone());
+      if (res.ok) {
+        // Keep the SW alive until the put lands (page may close / the
+        // 7.8 MB model put is not instant); response itself not delayed
+        // beyond the fetch that already completed.
+        const put = cache.put(request, res.clone()).catch(() => {});
+        try { e.waitUntil(put); } catch { /* event already settled */ }
+      }
       return res;
     })());
     return;

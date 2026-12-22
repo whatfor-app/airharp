@@ -10,6 +10,12 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="AirHarp">
+  <!-- Hand model lives on these two origins: warm DNS/TLS before Start.
+       crossorigin: bundle import + model fetch are CORS requests. -->
+  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+  <link rel="preconnect" href="https://storage.googleapis.com" crossorigin>
+  <link rel="dns-prefetch" href="https://cdn.jsdelivr.net">
+  <link rel="dns-prefetch" href="https://storage.googleapis.com">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
   <link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png">
@@ -25,6 +31,11 @@
 
   <!-- One-line hint / toast -->
   <div id="hint" role="status" aria-live="polite" hidden></div>
+
+  <!-- Persistent first-play guidance: stays until the first string -->
+  <div id="guidance" role="status" aria-live="polite" hidden></div>
+  <div id="busy-pill" role="status" aria-live="polite" hidden>Starting…</div>
+  <button type="button" id="camera-retry" hidden>Retry camera</button>
 
   <!-- Recording pill -->
   <div id="rec-pill" hidden aria-live="polite"><span id="rec-dot" aria-hidden="true"></span><span id="rec-label">REC</span><span id="rec-time">0:00</span></div>
@@ -68,9 +79,10 @@
       <p id="start-hint">Pinch both hands · pull apart · let go · pluck</p>
       <button type="button" id="btn-start">Start</button>
       <button type="button" id="btn-preset-nocamera" class="quiet">Preset harp — no camera</button>
+      <p id="preparing-line" role="status" aria-live="polite" hidden>Preparing hands… first visit downloads the hand model</p>
       <p id="privacy-line">Camera stays on your device.</p>
     </div>
-    <p class="build-stamp">AirHarp build 2026-12-22.2</p>
+    <p class="build-stamp">AirHarp build 2026-12-22.3</p>
   </section>
 
   <!-- Permission-denied / no-camera calm panel -->
@@ -81,7 +93,7 @@
       <button type="button" id="btn-denied-preset" class="quiet">Preset harp · touch</button>
       <button type="button" id="btn-denied-demo" class="quiet">Demo</button>
     </div>
-    <p class="build-stamp">AirHarp build 2026-12-22.2</p>
+    <p class="build-stamp">AirHarp build 2026-12-22.3</p>
   </section>
 
   <!-- More sheet (collapsed secondary controls) -->
@@ -132,14 +144,14 @@
       <button type="button" id="btn-record" class="sheet-action" aria-pressed="false">● Record</button>
       <button type="button" id="btn-beauty" class="sheet-action" aria-pressed="false">◉ Beauty</button>
     </div>
-    <p class="build-stamp sheet-stamp">AirHarp build 2026-12-22.2</p>
+    <p class="build-stamp sheet-stamp">AirHarp build 2026-12-22.3</p>
   </section>
 
   <!-- Bottom bar: icon + label, nothing else -->
   <nav id="control-bar" hidden aria-label="AirHarp controls">
     <button type="button" id="btn-preset" class="bar-btn"><span class="bar-icon" aria-hidden="true">♬</span><span>Preset</span></button>
     <button type="button" id="btn-clear" class="bar-btn"><span class="bar-icon" aria-hidden="true">✕</span><span>Clear</span></button>
-    <button type="button" id="btn-undo" class="bar-btn"><span class="bar-icon" aria-hidden="true">↩</span><span>Undo</span></button>
+    <button type="button" id="btn-undo" class="bar-btn"><span class="bar-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg></span><span>Undo</span></button>
     <button type="button" id="btn-mute" class="bar-btn" aria-pressed="false"><span class="bar-icon" id="mute-icon" aria-hidden="true">♪</span><span id="mute-label">Mute</span></button>
     <button type="button" id="btn-exit-beauty" class="bar-btn accent" hidden><span class="bar-icon" aria-hidden="true">◉</span><span>Exit Beauty</span></button>
     <button type="button" id="btn-more" class="bar-btn" aria-expanded="false" aria-controls="more-sheet"><span class="bar-icon" aria-hidden="true">···</span><span>More</span></button>
@@ -148,9 +160,10 @@
   <script type="module" src="js/main.js"></script>
   <script>
     if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
-      addEventListener('load', () => {
-        navigator.serviceWorker.register('./sw.js').catch(() => { /* offline is best-effort */ });
-      });
+      // Register immediately (not on window load): the sooner the SW
+      // activates + claims this page, the sooner the background model
+      // preload's fetches go through its cache-first runtime cache.
+      navigator.serviceWorker.register('./sw.js').catch(() => { /* offline is best-effort */ });
     }
   </script>
 </body>
